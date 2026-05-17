@@ -32,13 +32,13 @@ class ProjectConfig:
     bbox: tuple[float, float, float, float] = (-0.25, 39.7, 0.15, 40.10)
 
 
-def init_ee() -> None:
-    """Initialize Earth Engine, prompting authentication only if needed."""
+def init_ee(project_id: str) -> None:
+    """Initialize Earth Engine for a specific Cloud Project, authenticating if needed."""
     try:
-        ee.Initialize()
+        ee.Initialize(project=project_id)
     except Exception:
         ee.Authenticate()
-        ee.Initialize()
+        ee.Initialize(project=project_id)
 
 
 def build_aoi(config: ProjectConfig) -> ee.Geometry:
@@ -110,18 +110,23 @@ def export_image_to_drive(image: ee.Image, aoi: ee.Geometry, description: str, s
 def main() -> None:
     # Load environment variables from .env file
     load_dotenv()
-    env_project_name = os.getenv("PROJECT_NAME", "ee-rodrigomalagonrodriguez")
+    env_project_id = (os.getenv("EE_PROJECT_ID")).strip().strip('"').strip("'")
     
     parser = argparse.ArgumentParser(description="Validate Earth Engine catalogs and generate first-step products.")
     parser.add_argument("--start-date", default=ProjectConfig.start_date)
     parser.add_argument("--end-date", default=ProjectConfig.end_date)
-    parser.add_argument("--project-name", default=env_project_name, help="Project name for export file prefixes")
+    parser.add_argument("--ee-project-id", default=env_project_id, help="Google Cloud Project ID for Earth Engine")
     parser.add_argument("--export", action="store_true", help="Start Drive exports for NDVI and LST_C")
     args = parser.parse_args()
 
+    if not args.ee_project_id:
+        raise ValueError(
+            "Missing Earth Engine project ID. Set EE_PROJECT_ID in .env or pass --ee-project-id."
+        )
+
     config = ProjectConfig(start_date=args.start_date, end_date=args.end_date)
 
-    init_ee()
+    init_ee(args.ee_project_id)
     aoi = build_aoi(config)
 
     s2 = get_sentinel_collection(aoi, config)
@@ -142,8 +147,8 @@ def main() -> None:
     print_band_stats(lst_c, aoi, scale=30, label="LST_C")
 
     if args.export:
-        ndvi_desc = f"{args.project_name}_ndvi_summer_2023"
-        lst_desc = f"{args.project_name}_lst_c_summer_2023"
+        ndvi_desc = f"{args.ee_project_id}_ndvi_summer_2023"
+        lst_desc = f"{args.ee_project_id}_lst_c_summer_2023"
         ndvi_task = export_image_to_drive(indices["NDVI"], aoi, ndvi_desc, scale=10)
         lst_task = export_image_to_drive(lst_c, aoi, lst_desc, scale=30)
         print(f"Started export task: {ndvi_task.id}")
