@@ -1,0 +1,3 @@
+[submodule "gee"]
+	path = gee
+	url = https://earthengine.googlesource.com/users/rodrigomalagon/heat-analysis
