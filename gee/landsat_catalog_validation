@@ -1,3 +1,4 @@
+// Lansat validation script
 var aoi = ee.Geometry.Rectangle([-0.25, 39.7, 0.15, 40.10]);
 var start = '2023-06-01';
 var end   = '2023-09-30';

@@ -1,4 +1,3 @@
-// JS code for Sentinel-2 catalog validation in Castelló de la Plana, Spain
 /**** Start of imports. If edited, may not auto-convert in the playground. ****/
 var geometry = 
     /* color: #d63000 */
@@ -14,6 +13,8 @@ var geometry =
           [0.17802411946043595, 39.77393143020609],
           [0.17802411946043595, 40.12975735718408]]], null, false);
 /***** End of imports. If edited, may not auto-convert in the playground. *****/
+// A JS code for Sentinel-2 catalog validation in Castelló de la Plana, Spain
+
 // ================================
 // 1. Area of interest: Castelló de la Plana
 // Replace with a more precise polygon later
