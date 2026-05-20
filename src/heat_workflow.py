@@ -29,6 +29,7 @@ from workflow_core import (
     print_band_stats,
     print_collection_summary,
     print_lst_outlier_fraction,
+    print_step,
     print_valid_pixel_fraction,
     screen_lst_outliers,
 )
@@ -89,26 +90,72 @@ def main() -> None:
         bbox=tuple(args.bbox),
     )
 
+    print_step("Task 1/7 - Run Configuration")
+    print(f"Date range: {args.start_date} -> {args.end_date}")
+    print(f"Composite method: {args.composite_method} | Percentile: {args.seasonal_percentile}")
+    print(f"LST bounds (C): [{args.lst_min_c}, {args.lst_max_c}] | Target scale (m): {args.target_scale}")
+    print(f"AOI bbox: {list(config.bbox)}")
+
     # Initialize EE session and build AOI geometry.
+    print_step("Task 2/7 - Initialize Earth Engine and AOI")
     init_ee(args.ee_project_id)
     aoi = build_aoi(config)
 
     # Retrieve imagery collections for optical and thermal streams.
+    print_step("Task 3/7 - Retrieve Collections")
     s2 = get_sentinel_collection(aoi, config)
     lx = get_landsat_collection(aoi, config)
     print_collection_summary("Sentinel-2", s2)
     print_collection_summary("Landsat 8/9 L2", lx)
 
     # Build seasonal composites and derive explanatory layers.
+    print_step("Task 4/7 - Build Seasonal Composites")
     s2_composite = build_seasonal_composite(s2, aoi, args.composite_method, args.seasonal_percentile)
     lx_composite = build_seasonal_composite(lx, aoi, args.composite_method, args.seasonal_percentile)
+    s2_proj = s2_composite.select("B4").projection()
+    s2_proj_info = s2_proj.getInfo() or {}
+    print(
+        "S2 composite (B4) projection: "
+        f"crs={s2_proj_info.get('crs')} | "
+        f"nominal_scale_m={s2_proj.nominalScale().getInfo()} | "
+        f"transform={s2_proj_info.get('transform')}"
+    )
+    lx_proj = lx_composite.select("ST_B10").projection()
+    lx_proj_info = lx_proj.getInfo() or {}
+    print(
+        "Landsat composite (ST_B10) projection: "
+        f"crs={lx_proj_info.get('crs')} | "
+        f"nominal_scale_m={lx_proj.nominalScale().getInfo()} | "
+        f"transform={lx_proj_info.get('transform')}"
+    )
+
+    print_step("Task 5/7 - Derive Indices and LST")
     indices = compute_indices(s2_composite)
     lst_raw_c = compute_lst_celsius(lx_composite)
     print_lst_outlier_fraction(lst_raw_c, aoi, scale=30, min_c=args.lst_min_c, max_c=args.lst_max_c)
     lst_c = screen_lst_outliers(lst_raw_c, min_c=args.lst_min_c, max_c=args.lst_max_c)
+
+    print_step("Task 6/7 - Harmonize and Build Feature Stack")
     feature_stack = build_feature_stack(indices, lst_c, target_scale=args.target_scale)
+    lst_proj = lst_c.projection()
+    lst_proj_info = lst_proj.getInfo() or {}
+    print(
+        "LST_C before harmonization projection: "
+        f"crs={lst_proj_info.get('crs')} | "
+        f"nominal_scale_m={lst_proj.nominalScale().getInfo()} | "
+        f"transform={lst_proj_info.get('transform')}"
+    )
+    stack_proj = feature_stack.select("LST_C").projection()
+    stack_proj_info = stack_proj.getInfo() or {}
+    print(
+        "Feature stack (LST_C band) projection: "
+        f"crs={stack_proj_info.get('crs')} | "
+        f"nominal_scale_m={stack_proj.nominalScale().getInfo()} | "
+        f"transform={stack_proj_info.get('transform')}"
+    )
 
     # Print key summary stats for validation before deeper analysis.
+    print_step("Task 7/7 - Validation Statistics")
     print_band_stats(indices["NDVI"], aoi, scale=10, label="NDVI")
     print_band_stats(indices["NDBI"], aoi, scale=20, label="NDBI")
     print_band_stats(indices["NDWI"], aoi, scale=10, label="NDWI")
@@ -121,6 +168,7 @@ def main() -> None:
 
     if args.export:
         # Include date range in task names for traceability across runs.
+        print_step("Export - Start Earth Engine Tasks")
         date_tag = f"{args.start_date}_to_{args.end_date}".replace("-", "")
         repo_tag = Path(__file__).resolve().parents[1].name
         tasks = [

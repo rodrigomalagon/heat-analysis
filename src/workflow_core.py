@@ -76,7 +76,7 @@ def get_landsat_collection(aoi: ee.Geometry, config: WorkflowConfig) -> ee.Image
 
 def mask_sentinel2_sr(image: ee.Image) -> ee.Image:
     # Mask cloud/shadow/cirrus/snow using Scene Classification Layer (SCL).
-    # Full class references: local_documentation/references.md
+    # Full class references: SCIENTIFIC_WORKFLOW.md
     scl = image.select("SCL")
     valid = (
         scl.neq(0)  # no data
@@ -92,7 +92,7 @@ def mask_sentinel2_sr(image: ee.Image) -> ee.Image:
 
 def mask_landsat_l2(image: ee.Image) -> ee.Image:
     # Mask fill, cloud, cloud shadow, cirrus, snow, and radiometric saturation.
-    # Full bit references: local_documentation/references.md
+    # Full bit references: SCIENTIFIC_WORKFLOW.md
     qa_pixel = image.select("QA_PIXEL")
     clear = (
         qa_pixel.bitwiseAnd(1 << 0).eq(0)  # fill
@@ -143,7 +143,7 @@ def compute_indices(s2_composite: ee.Image) -> Dict[str, ee.Image]:
 
 def compute_lst_celsius(lx_composite: ee.Image) -> ee.Image:
     # Source for ST_B10 scaling constants (Collection 2, Level 2 ST):
-    # Centralized references: local_documentation/references.md
+    # Centralized references: SCIENTIFIC_WORKFLOW.md
     # 1) USGS Landsat Collection 2 Surface Temperature product guide
     #    https://www.usgs.gov/landsat-missions/landsat-collection-2-surface-temperature
     # 2) Earth Engine dataset docs for LC08/LC09 C02 T1 L2 (band ST_B10)
@@ -241,3 +241,10 @@ def export_image_to_drive(image: ee.Image, aoi: ee.Geometry, description: str, s
     )
     task.start()
     return task
+
+
+def print_step(title: str) -> None:
+    # Emit a compact step banner so users can follow long workflow runs.
+    print(f"\n=== {title} ===")
+
+
