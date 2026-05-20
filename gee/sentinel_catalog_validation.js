@@ -28,8 +28,8 @@ Map.addLayer(aoi, {color: 'red'}, 'AOI');
 // 2. Time window
 // Start simple: one summer season
 // ================================
-var start = '2023-06-01';
-var end   = '2023-09-30';
+var start = '2025-06-01';
+var end   = '2025-09-30';
 
 // ================================
 // 3. Sentinel-2 SR Harmonized
@@ -68,9 +68,9 @@ Map.addLayer(ndwi, {min: -0.5, max: 0.5, palette: ['brown', 'blue']}, 'NDWI');
 // ================================
 /*Export.image.toDrive({
   image: ndvi,
-  description: 'castellon_ndvi_summer_2023',
+  description: 'castellon_ndvi_summer_2025',
   folder: 'gee_exports',
-  fileNamePrefix: 'castellon_ndvi_summer_2023',
+  fileNamePrefix: 'castellon_ndvi_summer_2025',
   region: aoi,
   scale: 10,
   maxPixels: 1e13

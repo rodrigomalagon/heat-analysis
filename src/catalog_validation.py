@@ -26,8 +26,8 @@ def main() -> None:
     env_project_id = load_default_project_id()
 
     parser = argparse.ArgumentParser(description="Validate Earth Engine connectivity and catalog availability.")
-    parser.add_argument("--start-date", default="2023-06-01")
-    parser.add_argument("--end-date", default="2023-09-30")
+    parser.add_argument("--start-date", default="2025-06-01")
+    parser.add_argument("--end-date", default="2025-09-30")
     parser.add_argument("--ee-project-id", default=env_project_id, help="Google Cloud Project ID for Earth Engine")
     parser.add_argument("--sentinel-cloud-max", type=int, default=20)
     parser.add_argument("--landsat-cloud-max", type=int, default=20)

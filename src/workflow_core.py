@@ -84,7 +84,13 @@ def compute_indices(s2_composite: ee.Image) -> Dict[str, ee.Image]:
 
 
 def compute_lst_celsius(lx_composite: ee.Image) -> ee.Image:
-    # Apply USGS scaling for ST_B10 and convert Kelvin to Celsius.
+    # Source for ST_B10 scaling constants (Collection 2, Level 2 ST):
+    # 1) USGS Landsat Collection 2 Surface Temperature product guide
+    #    https://www.usgs.gov/landsat-missions/landsat-collection-2-surface-temperature
+    # 2) Earth Engine dataset docs for LC08/LC09 C02 T1 L2 (band ST_B10)
+    #    https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC08_C02_T1_L2
+    #    https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC09_C02_T1_L2
+    # Formula: Kelvin = ST_B10 * 0.00341802 + 149.0 ; Celsius = Kelvin - 273.15
     return lx_composite.select("ST_B10").multiply(0.00341802).add(149.0).subtract(273.15).rename("LST_C")
 
 

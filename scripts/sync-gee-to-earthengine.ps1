@@ -13,7 +13,7 @@ param(
     [string]$Branch = "master",
 
     # Commit message used when changes are detected.
-    [string]$CommitMessage = "sync(gee): update scripts from main repo",
+    [string]$CommitMessage = "sync: update scripts from GEE repo",
 
     # Optional local path for the temporary clone used during sync.
     [string]$WorkDir = "",

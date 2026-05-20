@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Production workflow for Castelló urban heat analysis (steps 1-5).
+"""Production workflow for Castelló urban heat analysis.
 
 This script runs:
 1) AOI setup
@@ -30,8 +30,8 @@ from workflow_core import (
 
 def parse_args(default_project_id: str) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run production workflow steps 1-5 for Castelló.")
-    parser.add_argument("--start-date", default="2023-06-01", help="Start date (YYYY-MM-DD)")
-    parser.add_argument("--end-date", default="2023-09-30", help="End date (YYYY-MM-DD)")
+    parser.add_argument("--start-date", default="2025-06-01", help="Start date (YYYY-MM-DD)")
+    parser.add_argument("--end-date", default="2025-09-30", help="End date (YYYY-MM-DD)")
     parser.add_argument("--ee-project-id", default=default_project_id, help="Google Cloud Project ID for Earth Engine")
     parser.add_argument("--sentinel-cloud-max", type=int, default=20, help="Max CLOUDY_PIXEL_PERCENTAGE for Sentinel-2")
     parser.add_argument("--landsat-cloud-max", type=int, default=20, help="Max CLOUD_COVER for Landsat")
