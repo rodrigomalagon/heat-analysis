@@ -10,7 +10,7 @@ This repository implements a preprocessing pipeline that:
 - Screens LST outliers and harmonizes all predictors to a common spatial grid.
 - Generates a multiband feature stack with shared validity mask for downstream ML.
 
-See [local_documentation/SCIENTIFIC_WORKFLOW.md](local_documentation/SCIENTIFIC_WORKFLOW.md) for detailed methodology, scientific rationale, and data references.
+See [SCIENTIFIC_WORKFLOW.md](SCIENTIFIC_WORKFLOW.md) for detailed methodology, scientific rationale, and data references.
 
 ## Python Workflow
 
