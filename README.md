@@ -1,16 +1,27 @@
 # heat-analysis
 
-Study of heat distribution and the heat island effect
+Study of heat distribution and the heat island effect using satellite thermal and optical data.
+
+This repository implements a preprocessing pipeline that:
+- Retrieves Sentinel-2 and Landsat 8/9 imagery from Google Earth Engine.
+- Applies per-pixel QA masking to remove clouds, shadows, and contaminated pixels.
+- Builds seasonal composites using median or percentile reduction.
+- Derives spectral indices (NDVI, NDBI, NDWI) and land surface temperature (LST).
+- Screens LST outliers and harmonizes all predictors to a common spatial grid.
+- Generates a multiband feature stack with shared validity mask for downstream ML.
+
+See [local_documentation/SCIENTIFIC_WORKFLOW.md](local_documentation/SCIENTIFIC_WORKFLOW.md) for detailed methodology, scientific rationale, and data references.
 
 ## Python Workflow
 
-This repository also includes a Python workflow for steps 1-5 of the heat analysis:
+This repository also includes a Python workflow for steps 1-6 of the heat analysis:
 
 - AOI setup
 - Sentinel-2 retrieval and composite
 - NDVI, NDBI, NDWI generation
 - Landsat thermal retrieval and composite
 - Preliminary LST generation in Celsius
+- Feature stack generation (NDVI, NDBI, NDWI, LST)
 
 ### First-time setup
 
@@ -50,6 +61,12 @@ python .\src\heat_workflow.py
 python .\src\heat_workflow.py --start-date 2025-06-01 --end-date 2025-09-30 --sentinel-cloud-max 20 --landsat-cloud-max 20 --bbox -0.25 39.7 0.15 40.10
 ```
 
+### Run with percentile composite and custom LST screening
+
+```powershell
+python .\src\heat_workflow.py --composite-method percentile --seasonal-percentile 60 --lst-min-c 8 --lst-max-c 55 --target-scale 30
+```
+
 ### Run and export outputs to Google Drive
 
 ```powershell
@@ -60,6 +77,9 @@ python .\src\heat_workflow.py --export
 
 - The script loads `EE_PROJECT_ID` from `.env` automatically.
 - You can override the project at runtime with `--ee-project-id`.
+- You can switch seasonal reducer with `--composite-method` and `--seasonal-percentile`.
+- LST outlier bounds are configurable with `--lst-min-c` and `--lst-max-c`.
+- Feature stack grid is configurable with `--target-scale`.
 - Export tasks are asynchronous Earth Engine tasks and will appear in your EE Tasks panel.
 
 

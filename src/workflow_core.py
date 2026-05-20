@@ -45,11 +45,13 @@ def build_aoi(config: WorkflowConfig) -> ee.Geometry:
 
 def get_sentinel_collection(aoi: ee.Geometry, config: WorkflowConfig) -> ee.ImageCollection:
     # Retrieve Sentinel-2 SR scenes constrained by AOI, dates, and cloudiness.
+    # Apply per-pixel masking to reduce cloud/shadow contamination before compositing.
     return (
         ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
         .filterBounds(aoi)
         .filterDate(config.start_date, config.end_date)
         .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", config.sentinel_cloud_max))
+        .map(mask_sentinel2_sr)
     )
 
 
@@ -60,19 +62,75 @@ def get_landsat_collection(aoi: ee.Geometry, config: WorkflowConfig) -> ee.Image
         .filterBounds(aoi)
         .filterDate(config.start_date, config.end_date)
         .filter(ee.Filter.lt("CLOUD_COVER", config.landsat_cloud_max))
+        .map(mask_landsat_l2)
     )
     l9 = (
         ee.ImageCollection("LANDSAT/LC09/C02/T1_L2")
         .filterBounds(aoi)
         .filterDate(config.start_date, config.end_date)
         .filter(ee.Filter.lt("CLOUD_COVER", config.landsat_cloud_max))
+        .map(mask_landsat_l2)
     )
     return l8.merge(l9).sort("system:time_start")
+
+
+def mask_sentinel2_sr(image: ee.Image) -> ee.Image:
+    # Mask cloud/shadow/cirrus/snow using Scene Classification Layer (SCL).
+    # Full class references: local_documentation/references.md
+    scl = image.select("SCL")
+    valid = (
+        scl.neq(0)  # no data
+        .And(scl.neq(1))  # saturated/defective
+        .And(scl.neq(3))  # cloud shadow
+        .And(scl.neq(8))  # cloud medium probability
+        .And(scl.neq(9))  # cloud high probability
+        .And(scl.neq(10))  # thin cirrus
+        .And(scl.neq(11))  # snow/ice
+    )
+    return image.updateMask(valid)
+
+
+def mask_landsat_l2(image: ee.Image) -> ee.Image:
+    # Mask fill, cloud, cloud shadow, cirrus, snow, and radiometric saturation.
+    # Full bit references: local_documentation/references.md
+    qa_pixel = image.select("QA_PIXEL")
+    clear = (
+        qa_pixel.bitwiseAnd(1 << 0).eq(0)  # fill
+        .And(qa_pixel.bitwiseAnd(1 << 1).eq(0))  # dilated cloud
+        .And(qa_pixel.bitwiseAnd(1 << 2).eq(0))  # cirrus
+        .And(qa_pixel.bitwiseAnd(1 << 3).eq(0))  # cloud
+        .And(qa_pixel.bitwiseAnd(1 << 4).eq(0))  # cloud shadow
+        .And(qa_pixel.bitwiseAnd(1 << 5).eq(0))  # snow
+    )
+    nonsaturated = image.select("QA_RADSAT").eq(0)
+    return image.updateMask(clear).updateMask(nonsaturated)
 
 
 def build_median_composite(collection: ee.ImageCollection, aoi: ee.Geometry) -> ee.Image:
     # Use median reduction to suppress outliers and clip to AOI.
     return collection.median().clip(aoi)
+
+
+def build_percentile_composite(collection: ee.ImageCollection, aoi: ee.Geometry, percentile: int) -> ee.Image:
+    # Seasonal percentile composite is robust to residual haze/cloud artifacts.
+    reduced = collection.reduce(ee.Reducer.percentile([percentile]))
+    source_bands = ee.Image(collection.first()).bandNames()
+    pct_bands = source_bands.map(lambda b: ee.String(b).cat("_p").cat(ee.Number(percentile).format()))
+    return reduced.select(pct_bands, source_bands).clip(aoi)
+
+
+def build_seasonal_composite(
+    collection: ee.ImageCollection,
+    aoi: ee.Geometry,
+    method: str = "median",
+    percentile: int = 50,
+) -> ee.Image:
+    # Support two seasonal reducers for reproducible experiments.
+    if method == "median":
+        return build_median_composite(collection, aoi)
+    if method == "percentile":
+        return build_percentile_composite(collection, aoi, percentile)
+    raise ValueError(f"Unsupported composite method: {method}")
 
 
 def compute_indices(s2_composite: ee.Image) -> Dict[str, ee.Image]:
@@ -85,6 +143,7 @@ def compute_indices(s2_composite: ee.Image) -> Dict[str, ee.Image]:
 
 def compute_lst_celsius(lx_composite: ee.Image) -> ee.Image:
     # Source for ST_B10 scaling constants (Collection 2, Level 2 ST):
+    # Centralized references: local_documentation/references.md
     # 1) USGS Landsat Collection 2 Surface Temperature product guide
     #    https://www.usgs.gov/landsat-missions/landsat-collection-2-surface-temperature
     # 2) Earth Engine dataset docs for LC08/LC09 C02 T1 L2 (band ST_B10)
@@ -92,6 +151,25 @@ def compute_lst_celsius(lx_composite: ee.Image) -> ee.Image:
     #    https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC09_C02_T1_L2
     # Formula: Kelvin = ST_B10 * 0.00341802 + 149.0 ; Celsius = Kelvin - 273.15
     return lx_composite.select("ST_B10").multiply(0.00341802).add(149.0).subtract(273.15).rename("LST_C")
+
+
+def screen_lst_outliers(lst_c: ee.Image, min_c: float = 5.0, max_c: float = 60.0) -> ee.Image:
+    # Keep physically plausible summer LST values and mask likely outliers.
+    valid = lst_c.gte(min_c).And(lst_c.lte(max_c))
+    return lst_c.updateMask(valid).rename("LST_C")
+
+
+def build_feature_stack(indices: Dict[str, ee.Image], lst_c: ee.Image, target_scale: int = 30) -> ee.Image:
+    # Harmonize predictors to one grid before stacking for modeling.
+    target_proj = lst_c.projection().atScale(target_scale)
+    ndvi = indices["NDVI"].resample("bilinear").reproject(target_proj)
+    ndbi = indices["NDBI"].resample("bilinear").reproject(target_proj)
+    ndwi = indices["NDWI"].resample("bilinear").reproject(target_proj)
+    lst = lst_c.resample("bilinear").reproject(target_proj)
+    stack = ee.Image.cat([ndvi, ndbi, ndwi, lst]).rename(["NDVI", "NDBI", "NDWI", "LST_C"])
+    # Force common valid-pixel support across all predictor bands.
+    common_mask = stack.mask().reduce(ee.Reducer.min())
+    return stack.updateMask(common_mask)
 
 
 def print_collection_summary(name: str, collection: ee.ImageCollection) -> None:
@@ -112,6 +190,42 @@ def print_band_stats(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) 
         maxPixels=1_000_000_000,
     ).getInfo()
     print(f"{label} stats: {stats}")
+
+
+def print_valid_pixel_fraction(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) -> None:
+    # Report non-null pixel fraction for quick data coverage sanity checks.
+    band_name = image.bandNames().getInfo()[0]
+    fraction_stats = image.mask().reduceRegion(
+        reducer=ee.Reducer.mean(),
+        geometry=aoi,
+        scale=scale,
+        bestEffort=True,
+        maxPixels=1_000_000_000,
+    ).getInfo() or {}
+    value = fraction_stats.get(band_name)
+    print(f"{label} valid pixel fraction: {value}")
+
+
+def print_lst_outlier_fraction(lst_c: ee.Image, aoi: ee.Geometry, scale: int, min_c: float, max_c: float) -> None:
+    # Report fraction of LST pixels outside accepted physical bounds.
+    total_stats = lst_c.reduceRegion(
+        reducer=ee.Reducer.count(),
+        geometry=aoi,
+        scale=scale,
+        bestEffort=True,
+        maxPixels=1_000_000_000,
+    ).getInfo() or {}
+    outlier_stats = lst_c.lt(min_c).Or(lst_c.gt(max_c)).reduceRegion(
+        reducer=ee.Reducer.sum(),
+        geometry=aoi,
+        scale=scale,
+        bestEffort=True,
+        maxPixels=1_000_000_000,
+    ).getInfo() or {}
+    total = float(total_stats.get("LST_C", 0.0) or 0.0)
+    outlier = float(outlier_stats.get("LST_C", 0.0) or 0.0)
+    fraction = (outlier / total) if total > 0 else None
+    print(f"LST outlier fraction outside [{min_c}, {max_c}] C: {fraction}")
 
 
 def export_image_to_drive(image: ee.Image, aoi: ee.Geometry, description: str, scale: int) -> ee.batch.Task:
