@@ -12,6 +12,7 @@ This script runs:
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 from workflow_core import (
     WorkflowConfig,
     build_aoi,
@@ -88,12 +89,13 @@ def main() -> None:
     if args.export:
         # Include date range in task names for traceability across runs.
         date_tag = f"{args.start_date}_to_{args.end_date}".replace("-", "")
+        repo_tag = Path(__file__).resolve().parents[1].name
         tasks = [
-            export_image_to_drive(s2_composite, aoi, f"{args.ee_project_id}_s2_composite_{date_tag}", scale=10),
-            export_image_to_drive(indices["NDVI"], aoi, f"{args.ee_project_id}_ndvi_{date_tag}", scale=10),
-            export_image_to_drive(indices["NDBI"], aoi, f"{args.ee_project_id}_ndbi_{date_tag}", scale=20),
-            export_image_to_drive(indices["NDWI"], aoi, f"{args.ee_project_id}_ndwi_{date_tag}", scale=10),
-            export_image_to_drive(lst_c, aoi, f"{args.ee_project_id}_lst_c_{date_tag}", scale=30),
+            export_image_to_drive(s2_composite, aoi, f"{repo_tag}_s2_composite_{date_tag}", scale=10),
+            export_image_to_drive(indices["NDVI"], aoi, f"{repo_tag}_ndvi_{date_tag}", scale=10),
+            export_image_to_drive(indices["NDBI"], aoi, f"{repo_tag}_ndbi_{date_tag}", scale=20),
+            export_image_to_drive(indices["NDWI"], aoi, f"{repo_tag}_ndwi_{date_tag}", scale=10),
+            export_image_to_drive(lst_c, aoi, f"{repo_tag}_lst_c_{date_tag}", scale=30),
         ]
         for task in tasks:
             print(f"Started export task: {task.id}")
