@@ -44,6 +44,22 @@ Applying per-pixel QA masks during collection mapping (before reduction) prevent
 - **Median:** Suppresses single-pixel outliers effectively; standard choice for most applications.
 - **Percentile:** More robust under persistent haze or thin-cloud contamination; useful in humid regions with low cloud-free pixel density.
 
+For a fixed pixel location $p$ and band $b$, let the valid (unmasked) seasonal time series be
+
+$$
+X_{p,b} = \{x_1, x_2, \ldots, x_n\}
+$$
+
+The percentile composite with percentile $q$ computes
+
+$$
+y_{p,b} = Q_q\left(X_{p,b}\right)
+$$
+
+where $Q_q$ is the empirical $q$-th quantile evaluated independently per pixel and per band. For example, if $q=60$, then about 60% of valid observations are less than or equal to $y_{p,b}$.
+
+In Earth Engine reduction output, bands are temporarily suffixed as `_pXX` (for example `B8_p60`) and then renamed back to the original band names (`B8`) in `build_percentile_composite` so downstream code remains unchanged.
+
 ### LST physical screening
 
 LST retrievals from satellite thermal bands can contain unphysical values due to:
@@ -157,3 +173,11 @@ The official dataset documentation notes these limitations relevant to this work
 - [LANDSAT_LC08_C02_T1_L2](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC08_C02_T1_L2)
 - [LANDSAT_LC09_C02_T1_L2](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC09_C02_T1_L2)
 - [Landsat Collection 2 Surface Temperature](https://www.usgs.gov/landsat-missions/landsat-collection-2-surface-temperature)
+
+### 5) Percentile reducer and quantile definition
+
+**Code location:** `src/workflow_core.py` -> `build_percentile_composite()`
+
+**Reference documentation:**
+- Earth Engine API: [ee.Reducer.percentile](https://developers.google.com/earth-engine/apidocs/ee-reducer-percentile)
+- Earth Engine API: [ee.ImageCollection.reduce](https://developers.google.com/earth-engine/apidocs/ee-imagecollection-reduce)
