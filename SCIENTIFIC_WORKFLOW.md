@@ -1,0 +1,159 @@
+# Scientific Workflow for Heat Analysis
+
+This document describes the scientific preprocessing methodology, compositing strategies, thermal retrieval, and validation procedures implemented in this repository.
+
+## Workflow Steps
+
+The heat analysis workflow follows these steps:
+
+1. **Define AOI and summer date window** — Set geographic bounds and temporal window for analysis.
+
+2. **Retrieve satellite collections** — Obtain Sentinel-2 SR and Landsat 8/9 L2 imagery for the AOI and date range.
+
+3. **Apply per-pixel QA masking** — Before compositing, mask contaminated pixels per dataset:
+   - **Sentinel-2:** Scene Classification Layer (SCL) masking removes cloud, shadow, cirrus, snow/ice, and invalid pixels.
+   - **Landsat L2:** QA_PIXEL bitwise checks plus QA_RADSAT saturation flag remove fill, clouds, cirrus, shadows, and snow.
+
+4. **Build seasonal composites** — Reduce time-series collections to single images:
+   - Default: `median` reduction (standard outlier suppression).
+   - Alternative: `percentile` reduction (configurable, e.g., 60th percentile for haze robustness).
+
+5. **Derive spectral indices and LST** — Calculate from composites:
+   - **From Sentinel-2:** NDVI, NDBI, NDWI using surface reflectance bands.
+   - **From Landsat:** LST in Celsius using ST_B10 thermal band with USGS scaling formula.
+
+6. **Screen LST outliers** — Mask unphysical LST values outside configurable Celsius bounds.
+
+7. **Harmonize predictors** — Resample all index and thermal bands to a common grid (default 30 m) and resolution with bilinear interpolation.
+
+8. **Build feature stack** — Combine all predictors into a single multiband image with a shared valid-pixel mask.
+
+9. **Run sanity checks** — Report before export:
+   - Band statistics (min, max, mean).
+   - Valid-pixel fraction per layer.
+   - LST outlier fraction before screening.
+
+## Scientific Rationale
+
+### Masking before compositing
+
+Applying per-pixel QA masks during collection mapping (before reduction) prevents cloud, shadow, and snow artifacts from contaminating the composite. This is more robust than post-hoc masking or threshold-based filtering.
+
+### Seasonal compositing strategies
+
+- **Median:** Suppresses single-pixel outliers effectively; standard choice for most applications.
+- **Percentile:** More robust under persistent haze or thin-cloud contamination; useful in humid regions with low cloud-free pixel density.
+
+### LST physical screening
+
+LST retrievals from satellite thermal bands can contain unphysical values due to:
+- ASTER GED emissivity data gaps.
+- Residual cloud and shadow misclassification.
+- Radiometric saturation or sensor artifacts.
+
+Configurable bounds (default 8–55 °C for summer in temperate zones) provide a practical QC layer.
+
+### Feature harmonization
+
+Merging Sentinel-2 (10 m, 20 m) and Landsat (30 m) predictors requires:
+- Common spatial resolution to avoid feature misalignment in ML.
+- Shared validity mask so all pixels in the stack are simultaneously valid.
+
+### Data fusion benefits
+
+- **Landsat 8 + 9:** Doubled temporal sampling (8-day revisit) improves seasonal coverage and reduces cloud-contaminated pixels.
+- **Landsat + Sentinel-2:** Combines thermal (LST) and optical (indices) at complementary resolutions.
+
+## CLI Parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `--start-date` | 2025-06-01 | ISO date (YYYY-MM-DD) |
+| `--end-date` | 2025-09-30 | ISO date (YYYY-MM-DD) |
+| `--bbox` | -0.25 39.7 0.15 40.10 | West North East South (decimal degrees) |
+| `--sentinel-cloud-max` | 20 | Max cloud % for Sentinel-2 pre-filter |
+| `--landsat-cloud-max` | 20 | Max cloud % for Landsat pre-filter |
+| `--composite-method` | median | `median` or `percentile` |
+| `--seasonal-percentile` | 50 | Percentile (0–100) when method=percentile |
+| `--lst-min-c` | 8 | LST lower bound in Celsius |
+| `--lst-max-c` | 55 | LST upper bound in Celsius |
+| `--target-scale` | 30 | Output grid resolution in meters |
+| `--ee-project-id` | (from .env) | GCP project ID for Earth Engine |
+| `--export` | False | Export results to Google Drive |
+
+---
+
+## References
+
+This section documents the official sources for all QA classes, thermal formulas, and scientific caveats used in this workflow.
+
+### 1) Sentinel-2 SCL classes
+
+**Code location:** `src/workflow_core.py` → `mask_sentinel2_sr()`
+
+**Masked classes in this project:**
+- 0: No data
+- 1: Saturated or defective
+- 3: Cloud shadow
+- 8: Cloud medium probability
+- 9: Cloud high probability
+- 10: Thin cirrus
+- 11: Snow or ice
+
+**Kept classes (valid land surface):**
+- 2: Dark area pixels (forests, water bodies)
+- 4: Vegetation
+- 5: Not vegetated (bare soil, urban)
+- 6: Water
+- 7: Unclassified
+
+**Primary source:**
+- Google Earth Engine Dataset: [COPERNICUS/S2_SR_HARMONIZED](https://developers.google.com/earth-engine/datasets/catalog/COPERNICUS_S2_SR_HARMONIZED)
+
+### 2) Landsat Collection 2 QA_PIXEL and QA_RADSAT bits
+
+**Code location:** `src/workflow_core.py` → `mask_landsat_l2()`
+
+**QA_PIXEL bits masked in this project:**
+- Bit 0: Fill
+- Bit 1: Dilated cloud
+- Bit 2: Cirrus
+- Bit 3: Cloud
+- Bit 4: Cloud shadow
+- Bit 5: Snow
+
+**Additional mask:**
+- QA_RADSAT = 0 (exclude pixels with radiometric saturation in any band)
+
+**Primary sources:**
+- USGS Landsat Collection 2 QA overview: [Landsat Collection 2 Quality Assessment Bands](https://www.usgs.gov/landsat-missions/landsat-collection-2-quality-assessment-bands)
+- Google Earth Engine Landsat 8 C2: [LANDSAT_LC08_C02_T1_L2](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC08_C02_T1_L2)
+- Google Earth Engine Landsat 9 C2: [LANDSAT_LC09_C02_T1_L2](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC09_C02_T1_L2)
+
+### 3) Landsat ST_B10 scaling to LST (Celsius)
+
+**Code location:** `src/workflow_core.py` → `compute_lst_celsius()`
+
+**Formula used in code:**
+```
+Kelvin = ST_B10 * 0.00341802 + 149.0
+Celsius = Kelvin - 273.15
+```
+
+**Primary sources:**
+- USGS Landsat Collection 2 Surface Temperature: [Landsat Collection 2 Surface Temperature](https://www.usgs.gov/landsat-missions/landsat-collection-2-surface-temperature)
+- Google Earth Engine Landsat 8 C2 L2 example: [LANDSAT_LC08_C02_T1_L2](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC08_C02_T1_L2)
+- Google Earth Engine Landsat 9 C2 L2 example: [LANDSAT_LC09_C02_T1_L2](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC09_C02_T1_L2)
+
+### 4) Important scientific caveats
+
+The official dataset documentation notes these limitations relevant to this workflow:
+
+- **Empty ST bands:** Some Level-2 assets may have ST_B10 present but empty (non-L2SP processing). These pixels will be masked by the LST outlier screening step.
+- **ASTER GED gaps:** Missing ASTER GED emissivity data can produce persistent ST_B10 missing values through time. This contributes to valid-pixel loss in seasonal composites.
+- **Residual cloud errors:** Known cloud and cloud-shadow misclassification errors may remain in QA_PIXEL and ST retrievals despite masking.
+
+**Source documentation:**
+- [LANDSAT_LC08_C02_T1_L2](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC08_C02_T1_L2)
+- [LANDSAT_LC09_C02_T1_L2](https://developers.google.com/earth-engine/datasets/catalog/LANDSAT_LC09_C02_T1_L2)
+- [Landsat Collection 2 Surface Temperature](https://www.usgs.gov/landsat-missions/landsat-collection-2-surface-temperature)
