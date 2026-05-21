@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Dict, Iterable, List, Tuple
 from workflow_core import (
     WorkflowConfig,
     build_aoi,
@@ -33,6 +34,23 @@ from workflow_core import (
     print_valid_pixel_fraction,
     screen_lst_outliers,
 )
+
+
+SUPPORTED_EXPORT_TARGETS = {
+    "s2": "s2_composite",
+    "s2_composite": "s2_composite",
+    "sentinel": "s2_composite",
+    "sentinel_composite": "s2_composite",
+    "ndvi": "ndvi",
+    "ndbi": "ndbi",
+    "ndwi": "ndwi",
+    "lst": "lst_c",
+    "lst_c": "lst_c",
+    "feature_stack": "feature_stack",
+    "stack": "feature_stack",
+}
+
+DEFAULT_EXPORT_ORDER = ["s2_composite", "ndvi", "ndbi", "ndwi", "lst_c", "feature_stack"]
 
 
 def parse_args(default_project_id: str) -> argparse.Namespace:
@@ -66,7 +84,57 @@ def parse_args(default_project_id: str) -> argparse.Namespace:
         help="AOI bounding box coordinates",
     )
     parser.add_argument("--export", action="store_true", help="Export composite and derived layers to Google Drive")
+    parser.add_argument(
+        "--export-targets",
+        nargs="+",
+        default=None,
+        metavar="TARGET",
+        help=(
+            "Optional list of outputs to export. Supported aliases: "
+            "s2|s2_composite, ndvi, ndbi, ndwi, lst|lst_c, stack|feature_stack. "
+            "You can pass space-separated or comma-separated values."
+        ),
+    )
     return parser.parse_args()
+
+
+def _flatten_export_targets(raw_targets: Iterable[str] | None) -> List[str]:
+    # Allow both comma-separated and space-separated target lists.
+    if not raw_targets:
+        return []
+    flattened: List[str] = []
+    for raw in raw_targets:
+        for token in raw.split(","):
+            value = token.strip().lower()
+            if value:
+                flattened.append(value)
+    return flattened
+
+
+def resolve_export_targets(raw_targets: Iterable[str] | None) -> List[str]:
+    # Validate aliases and preserve first occurrence order.
+    flattened = _flatten_export_targets(raw_targets)
+    if not flattened:
+        return DEFAULT_EXPORT_ORDER.copy()
+
+    resolved: List[str] = []
+    seen = set()
+    invalid: List[str] = []
+    for target in flattened:
+        canonical = SUPPORTED_EXPORT_TARGETS.get(target)
+        if not canonical:
+            invalid.append(target)
+            continue
+        if canonical not in seen:
+            seen.add(canonical)
+            resolved.append(canonical)
+
+    if invalid:
+        allowed = ", ".join(sorted(SUPPORTED_EXPORT_TARGETS.keys()))
+        invalid_str = ", ".join(invalid)
+        raise ValueError(f"Unsupported --export-targets value(s): {invalid_str}. Allowed: {allowed}")
+
+    return resolved
 
 
 def main() -> None:
@@ -82,6 +150,11 @@ def main() -> None:
     if not args.ee_project_id:
         raise ValueError("Missing Earth Engine project ID. Set EE_PROJECT_ID in .env or pass --ee-project-id.")
 
+    export_targets = resolve_export_targets(args.export_targets)
+    if args.export_targets and not args.export:
+        # If specific targets are requested, export mode is implied.
+        args.export = True
+
     config = WorkflowConfig(
         start_date=args.start_date,
         end_date=args.end_date,
@@ -95,6 +168,8 @@ def main() -> None:
     print(f"Composite method: {args.composite_method} | Percentile: {args.seasonal_percentile}")
     print(f"LST bounds (C): [{args.lst_min_c}, {args.lst_max_c}] | Target scale (m): {args.target_scale}")
     print(f"AOI bbox: {list(config.bbox)}")
+    if args.export:
+        print(f"Export targets: {', '.join(export_targets)}")
 
     # Initialize EE session and build AOI geometry.
     print_step("Task 2/7 - Initialize Earth Engine and AOI")
@@ -166,19 +241,26 @@ def main() -> None:
     print_valid_pixel_fraction(lst_c, aoi, scale=30, label="LST_C")
     print_valid_pixel_fraction(feature_stack.select("NDVI"), aoi, scale=args.target_scale, label="FEATURE_STACK")
 
+    # Use optional argument --export to control whether to start export tasks, and --export-targets to specify which outputs to export.
     if args.export:
         # Include date range in task names for traceability across runs.
         print_step("Export - Start Earth Engine Tasks")
         date_tag = f"{args.start_date}_to_{args.end_date}".replace("-", "")
         repo_tag = Path(__file__).resolve().parents[1].name
-        tasks = [
-            export_image_to_drive(s2_composite, aoi, f"{repo_tag}_s2_composite_{date_tag}", scale=10),
-            export_image_to_drive(indices["NDVI"], aoi, f"{repo_tag}_ndvi_{date_tag}", scale=10),
-            export_image_to_drive(indices["NDBI"], aoi, f"{repo_tag}_ndbi_{date_tag}", scale=20),
-            export_image_to_drive(indices["NDWI"], aoi, f"{repo_tag}_ndwi_{date_tag}", scale=10),
-            export_image_to_drive(lst_c, aoi, f"{repo_tag}_lst_c_{date_tag}", scale=30),
-            export_image_to_drive(feature_stack, aoi, f"{repo_tag}_feature_stack_{date_tag}", scale=args.target_scale),
-        ]
+        export_payload: Dict[str, Tuple[object, int, str]] = {
+            "s2_composite": (s2_composite, 10, "s2_composite"),
+            "ndvi": (indices["NDVI"], 10, "ndvi"),
+            "ndbi": (indices["NDBI"], 20, "ndbi"),
+            "ndwi": (indices["NDWI"], 10, "ndwi"),
+            "lst_c": (lst_c, 30, "lst_c"),
+            "feature_stack": (feature_stack, args.target_scale, "feature_stack"),
+        }
+
+        tasks = []
+        for target in export_targets:
+            image, scale, suffix = export_payload[target]
+            tasks.append(export_image_to_drive(image, aoi, f"{repo_tag}_{suffix}_{date_tag}", scale=scale))
+
         for task in tasks:
             print(f"Started export task: {task.id}")
 

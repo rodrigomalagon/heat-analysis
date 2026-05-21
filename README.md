@@ -73,6 +73,18 @@ python .\src\heat_workflow.py --composite-method percentile --seasonal-percentil
 python .\src\heat_workflow.py --export
 ```
 
+### Run and export only selected outputs
+
+```powershell
+python .\src\heat_workflow.py --export-targets ndvi lst stack
+```
+
+You can also pass comma-separated values, for example:
+
+```powershell
+python .\src\heat_workflow.py --export --export-targets ndvi,lst,feature_stack
+```
+
 ### Python workflow notes
 
 - The script loads `EE_PROJECT_ID` from `.env` automatically.

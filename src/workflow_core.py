@@ -162,11 +162,12 @@ def screen_lst_outliers(lst_c: ee.Image, min_c: float = 5.0, max_c: float = 60.0
 def build_feature_stack(indices: Dict[str, ee.Image], lst_c: ee.Image, target_scale: int = 30) -> ee.Image:
     # Harmonize predictors to one grid before stacking for modeling.
     target_proj = lst_c.projection().atScale(target_scale)
-    ndvi = indices["NDVI"].resample("bilinear").reproject(target_proj)
-    ndbi = indices["NDBI"].resample("bilinear").reproject(target_proj)
-    ndwi = indices["NDWI"].resample("bilinear").reproject(target_proj)
-    lst = lst_c.resample("bilinear").reproject(target_proj)
-    stack = ee.Image.cat([ndvi, ndbi, ndwi, lst]).rename(["NDVI", "NDBI", "NDWI", "LST_C"])
+    # Force a shared numeric dtype to prevent mixed Float32/Float64 export failures.
+    ndvi = indices["NDVI"].resample("bilinear").reproject(target_proj).toFloat()
+    ndbi = indices["NDBI"].resample("bilinear").reproject(target_proj).toFloat()
+    ndwi = indices["NDWI"].resample("bilinear").reproject(target_proj).toFloat()
+    lst = lst_c.resample("bilinear").reproject(target_proj).toFloat()
+    stack = ee.Image.cat([ndvi, ndbi, ndwi, lst]).rename(["NDVI", "NDBI", "NDWI", "LST_C"]).toFloat()
     # Force common valid-pixel support across all predictor bands.
     common_mask = stack.mask().reduce(ee.Reducer.min())
     return stack.updateMask(common_mask)
@@ -229,6 +230,8 @@ def print_lst_outlier_fraction(lst_c: ee.Image, aoi: ee.Geometry, scale: int, mi
 
 
 def export_image_to_drive(image: ee.Image, aoi: ee.Geometry, description: str, scale: int) -> ee.batch.Task:
+    # Normalize dtype at export boundary so all exported bands are consistent.
+    image = image.toFloat()
     # Start an asynchronous GeoTIFF export to Google Drive.
     task = ee.batch.Export.image.toDrive(
         image=image,
