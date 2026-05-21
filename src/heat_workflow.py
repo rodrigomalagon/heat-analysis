@@ -13,6 +13,10 @@ This script runs:
 from __future__ import annotations
 
 import argparse
+import json
+import logging
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 from workflow_core import (
@@ -51,6 +55,8 @@ SUPPORTED_EXPORT_TARGETS = {
 }
 
 DEFAULT_EXPORT_ORDER = ["s2_composite", "ndvi", "ndbi", "ndwi", "lst_c", "feature_stack"]
+
+LOGGER_NAME = "heat_analysis"
 
 
 def parse_args(default_project_id: str) -> argparse.Namespace:
@@ -137,6 +143,29 @@ def resolve_export_targets(raw_targets: Iterable[str] | None) -> List[str]:
     return resolved
 
 
+def configure_logging(log_dir: Path, run_id: str) -> Path:
+    # Write a timestamped run log locally so each execution is auditable.
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"heat_analysis_{run_id}.log"
+
+    logger = logging.getLogger(LOGGER_NAME)
+    logger.setLevel(logging.INFO)
+    logger.handlers.clear()
+    logger.propagate = False
+
+    formatter = logging.Formatter("%(asctime)s | %(levelname)s | %(message)s")
+
+    file_handler = logging.FileHandler(log_path, encoding="utf-8")
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+
+    stream_handler = logging.StreamHandler(sys.stdout)
+    stream_handler.setFormatter(formatter)
+    logger.addHandler(stream_handler)
+
+    return log_path
+
+
 def main() -> None:
     # Load default EE project ID from local environment.
     env_project_id = load_default_project_id()
@@ -149,6 +178,11 @@ def main() -> None:
 
     if not args.ee_project_id:
         raise ValueError("Missing Earth Engine project ID. Set EE_PROJECT_ID in .env or pass --ee-project-id.")
+
+    repo_root = Path(__file__).resolve().parents[1]
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    log_path = configure_logging(repo_root / "logs", run_id)
+    logger = logging.getLogger(LOGGER_NAME)
 
     export_targets = resolve_export_targets(args.export_targets)
     if args.export_targets and not args.export:
@@ -163,11 +197,36 @@ def main() -> None:
         bbox=tuple(args.bbox),
     )
 
+    run_manifest = {
+        "run_id": run_id,
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "ee_project_id": args.ee_project_id,
+        "start_date": args.start_date,
+        "end_date": args.end_date,
+        "sentinel_cloud_max": args.sentinel_cloud_max,
+        "landsat_cloud_max": args.landsat_cloud_max,
+        "composite_method": args.composite_method,
+        "seasonal_percentile": args.seasonal_percentile,
+        "lst_min_c": args.lst_min_c,
+        "lst_max_c": args.lst_max_c,
+        "target_scale": args.target_scale,
+        "bbox": list(config.bbox),
+        "export": args.export,
+        "export_targets": export_targets if args.export else [],
+        "log_path": str(log_path),
+    }
+    manifest_path = log_path.with_suffix(".json")
+    manifest_path.write_text(json.dumps(run_manifest, indent=2), encoding="utf-8")
+
+    logger.info("Run manifest saved to %s", manifest_path)
+    logger.info("Run configuration: %s", run_manifest)
+
     print_step("Task 1/7 - Run Configuration")
     print(f"Date range: {args.start_date} -> {args.end_date}")
     print(f"Composite method: {args.composite_method} | Percentile: {args.seasonal_percentile}")
     print(f"LST bounds (C): [{args.lst_min_c}, {args.lst_max_c}] | Target scale (m): {args.target_scale}")
     print(f"AOI bbox: {list(config.bbox)}")
+    print(f"Local log file: {log_path}")
     if args.export:
         print(f"Export targets: {', '.join(export_targets)}")
 

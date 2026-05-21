@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import Dict
 
 import ee
 from dotenv import load_dotenv
+
+
+LOGGER = logging.getLogger("heat_analysis")
 
 
 @dataclass(frozen=True)
@@ -178,7 +182,9 @@ def print_collection_summary(name: str, collection: ee.ImageCollection) -> None:
     count = collection.size().getInfo()
     first = ee.Image(collection.sort("system:time_start").first())
     first_date = ee.Date(first.get("system:time_start")).format("YYYY-MM-dd").getInfo() if count else "n/a"
-    print(f"{name}: {count} images | first image date: {first_date}")
+    message = f"{name}: {count} images | first image date: {first_date}"
+    print(message)
+    LOGGER.info(message)
 
 
 def print_band_stats(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) -> None:
@@ -190,7 +196,9 @@ def print_band_stats(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) 
         bestEffort=True,
         maxPixels=1_000_000_000,
     ).getInfo()
-    print(f"{label} stats: {stats}")
+    message = f"{label} stats: {stats}"
+    print(message)
+    LOGGER.info(message)
 
 
 def print_valid_pixel_fraction(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) -> None:
@@ -204,7 +212,9 @@ def print_valid_pixel_fraction(image: ee.Image, aoi: ee.Geometry, scale: int, la
         maxPixels=1_000_000_000,
     ).getInfo() or {}
     value = fraction_stats.get(band_name)
-    print(f"{label} valid pixel fraction: {value}")
+    message = f"{label} valid pixel fraction: {value}"
+    print(message)
+    LOGGER.info(message)
 
 
 def print_lst_outlier_fraction(lst_c: ee.Image, aoi: ee.Geometry, scale: int, min_c: float, max_c: float) -> None:
@@ -226,7 +236,9 @@ def print_lst_outlier_fraction(lst_c: ee.Image, aoi: ee.Geometry, scale: int, mi
     total = float(total_stats.get("LST_C", 0.0) or 0.0)
     outlier = float(outlier_stats.get("LST_C", 0.0) or 0.0)
     fraction = (outlier / total) if total > 0 else None
-    print(f"LST outlier fraction outside the thermal interval [{min_c}, {max_c}] C: {fraction}")
+    message = f"LST outlier fraction outside the thermal interval [{min_c}, {max_c}] C: {fraction}"
+    print(message)
+    LOGGER.info(message)
 
 
 def export_image_to_drive(image: ee.Image, aoi: ee.Geometry, description: str, scale: int) -> ee.batch.Task:
@@ -248,6 +260,8 @@ def export_image_to_drive(image: ee.Image, aoi: ee.Geometry, description: str, s
 
 def print_step(title: str) -> None:
     # Emit a compact step banner so users can follow long workflow runs.
-    print(f"\n=== {title} ===")
+    message = f"\n=== {title} ==="
+    print(message)
+    LOGGER.info(title)
 
 
