@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Dict
+from typing import Dict, Tuple
 
 import ee
 from dotenv import load_dotenv
@@ -163,18 +163,62 @@ def screen_lst_outliers(lst_c: ee.Image, min_c: float = 5.0, max_c: float = 60.0
     return lst_c.updateMask(valid).rename("LST_C")
 
 
-def build_feature_stack(indices: Dict[str, ee.Image], lst_c: ee.Image, target_scale: int = 30) -> ee.Image:
+def build_feature_stack(
+    s2_composite: ee.Image,
+    indices: Dict[str, ee.Image],
+    lst_c: ee.Image,
+    target_scale: int = 30,
+) -> ee.Image:
     # Harmonize predictors to one grid before stacking for modeling.
     target_proj = lst_c.projection().atScale(target_scale)
+    # Include all Sentinel spectral bands (B*) as model predictors.
+    sentinel_bands = s2_composite.select("B.*").resample("bilinear").reproject(target_proj).toFloat()
     # Force a shared numeric dtype to prevent mixed Float32/Float64 export failures.
     ndvi = indices["NDVI"].resample("bilinear").reproject(target_proj).toFloat()
     ndbi = indices["NDBI"].resample("bilinear").reproject(target_proj).toFloat()
     ndwi = indices["NDWI"].resample("bilinear").reproject(target_proj).toFloat()
     lst = lst_c.resample("bilinear").reproject(target_proj).toFloat()
-    stack = ee.Image.cat([ndvi, ndbi, ndwi, lst]).rename(["NDVI", "NDBI", "NDWI", "LST_C"]).toFloat()
+    stack = ee.Image.cat([sentinel_bands, ndvi, ndbi, ndwi, lst]).toFloat()
     # Force common valid-pixel support across all predictor bands.
     common_mask = stack.mask().reduce(ee.Reducer.min())
     return stack.updateMask(common_mask)
+
+
+def build_heat_risk_classes(
+    lst_c: ee.Image,
+    aoi: ee.Geometry,
+    target_scale: int = 30,
+    low_percentile: int = 33,
+    high_percentile: int = 66,
+) -> Tuple[ee.Image, Dict[str, float]]:
+    # Build a simple, reproducible heat-risk target from the seasonal LST distribution.
+    # The class breaks are AOI-specific quantiles so the baseline stays balanced across runs.
+    target_proj = lst_c.projection().atScale(target_scale)
+    lst_target = lst_c.resample("bilinear").reproject(target_proj).toFloat()
+
+    thresholds = lst_target.reduceRegion(
+        reducer=ee.Reducer.percentile([low_percentile, high_percentile]),
+        geometry=aoi,
+        scale=target_scale,
+        bestEffort=True,
+        maxPixels=1_000_000_000,
+    ).getInfo() or {}
+
+    low_key = f"LST_C_p{low_percentile}"
+    high_key = f"LST_C_p{high_percentile}"
+    low_threshold = float(thresholds.get(low_key, 0.0) or 0.0)
+    high_threshold = float(thresholds.get(high_key, 0.0) or 0.0)
+
+    heat_risk = lst_target.multiply(0).add(2).rename("HEAT_RISK").toInt16()
+    heat_risk = heat_risk.where(lst_target.lte(low_threshold), 1)
+    heat_risk = heat_risk.where(lst_target.gt(high_threshold), 3)
+
+    return heat_risk, {
+        "low_percentile": float(low_percentile),
+        "high_percentile": float(high_percentile),
+        "low_threshold_c": low_threshold,
+        "high_threshold_c": high_threshold,
+    }
 
 
 def print_collection_summary(name: str, collection: ee.ImageCollection) -> None:
@@ -183,7 +227,6 @@ def print_collection_summary(name: str, collection: ee.ImageCollection) -> None:
     first = ee.Image(collection.sort("system:time_start").first())
     first_date = ee.Date(first.get("system:time_start")).format("YYYY-MM-dd").getInfo() if count else "n/a"
     message = f"{name}: {count} images | first image date: {first_date}"
-    print(message)
     LOGGER.info(message)
 
 
@@ -197,7 +240,6 @@ def print_band_stats(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) 
         maxPixels=1_000_000_000,
     ).getInfo()
     message = f"{label} stats: {stats}"
-    print(message)
     LOGGER.info(message)
 
 
@@ -213,7 +255,6 @@ def print_valid_pixel_fraction(image: ee.Image, aoi: ee.Geometry, scale: int, la
     ).getInfo() or {}
     value = fraction_stats.get(band_name)
     message = f"{label} valid pixel fraction: {value}"
-    print(message)
     LOGGER.info(message)
 
 
@@ -237,7 +278,21 @@ def print_lst_outlier_fraction(lst_c: ee.Image, aoi: ee.Geometry, scale: int, mi
     outlier = float(outlier_stats.get("LST_C", 0.0) or 0.0)
     fraction = (outlier / total) if total > 0 else None
     message = f"LST outlier fraction outside the thermal interval [{min_c}, {max_c}] C: {fraction}"
-    print(message)
+    LOGGER.info(message)
+
+
+def print_class_distribution(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) -> None:
+    # Report class counts so the heat-risk target can be checked quickly.
+    band_name = image.bandNames().getInfo()[0]
+    histogram = image.reduceRegion(
+        reducer=ee.Reducer.frequencyHistogram(),
+        geometry=aoi,
+        scale=scale,
+        bestEffort=True,
+        maxPixels=1_000_000_000,
+    ).getInfo() or {}
+    classes = histogram.get(band_name, {})
+    message = f"{label} class distribution: {classes}"
     LOGGER.info(message)
 
 
@@ -261,7 +316,6 @@ def export_image_to_drive(image: ee.Image, aoi: ee.Geometry, description: str, s
 def print_step(title: str) -> None:
     # Emit a compact step banner so users can follow long workflow runs.
     message = f"\n=== {title} ==="
-    print(message)
-    LOGGER.info(title)
+    LOGGER.info(message)
 
 

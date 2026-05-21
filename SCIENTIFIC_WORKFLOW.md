@@ -28,7 +28,9 @@ The heat analysis workflow follows these steps:
 
 8. **Build feature stack** — Combine all predictors into a single multiband image with a shared valid-pixel mask.
 
-9. **Run sanity checks** — Report before export:
+9. **Define baseline heat-risk classes** — Build a low / medium / high label layer from AOI-specific LST quantiles (default tertiles at the 33rd and 66th percentiles).
+
+10. **Run sanity checks** — Report before export:
    - Band statistics (min, max, mean).
    - Valid-pixel fraction per layer.
    - LST outlier fraction before screening.
@@ -74,6 +76,28 @@ Configurable bounds (default 8–55 °C for summer in temperate zones) provide a
 Merging Sentinel-2 (10 m, 20 m) and Landsat (30 m) predictors requires:
 - Common spatial resolution to avoid feature misalignment in ML.
 - Shared validity mask so all pixels in the stack are simultaneously valid.
+
+### Quantile heat-risk classes
+
+This project uses a simple, reproducible baseline:
+
+$$
+	ext{HEAT\_RISK} =
+\begin{cases}
+1 & \text{if } LST_C \leq P_{33} \\
+2 & \text{if } P_{33} < LST_C \leq P_{66} \\
+3 & \text{if } LST_C > P_{66}
+\end{cases}
+$$
+
+Where $P_{33}$ and $P_{66}$ are the 33rd and 66th percentiles of the seasonal AOI LST distribution. The thresholds are computed from the current run itself, so the class breaks stay comparable within an experiment and are not tied to a fixed universal Celsius cutoff.
+
+This choice is consistent with the literature review for the project: published urban-heat mapping studies commonly use LST together with vegetation and built-up variables (for example NDVI, NDBI, and LULC), but they do not provide one universal threshold set that transfers cleanly to a particular AOI. The quantile baseline therefore provides a defensible starting point until a locally calibrated rule set is available.
+
+**Why quantiles here**
+- Keeps the three classes balanced enough for later Random Forest training.
+- Avoids arbitrary hard-coded Celsius cutoffs.
+- Makes the labels reproducible for one AOI and season.
 
 ### Data fusion benefits
 
@@ -181,3 +205,25 @@ The official dataset documentation notes these limitations relevant to this work
 **Reference documentation:**
 - Earth Engine API: [ee.Reducer.percentile](https://developers.google.com/earth-engine/apidocs/ee-reducer-percentile)
 - Earth Engine API: [ee.ImageCollection.reduce](https://developers.google.com/earth-engine/apidocs/ee-imagecollection-reduce)
+
+### 6) Heat-risk classing baseline and literature context
+
+**Code location:** `src/workflow_core.py` -> `build_heat_risk_classes()`
+
+**Baseline implemented in this project:**
+- LST tertiles over the current AOI and seasonal window.
+- Low risk: $LST_C \leq P_{33}$.
+- Medium risk: $P_{33} < LST_C \leq P_{66}$.
+- High risk: $LST_C > P_{66}$.
+
+**Why this baseline:**
+- It uses a simple, local, data-driven break scheme when no universally transferable thresholds are available for the study area.
+- It keeps classes reproducible across runs with the same AOI and date window.
+
+**Literature context used to justify the variables, not fixed universal cutoffs:**
+- The Heat adaptation priority index (HAPI): A practical tool for urban heat adaptation planning. ScienceDirect, 2025. https://www.sciencedirect.com/science/article/pii/S2210670725002963
+- Urban Heat Island Index Change Detection Based on Land Surface Temperature, Normalized Difference Vegetation Index, and Normalized Difference Built-Up Index: A Case Study. ResearchGate / JEENG snippet source. https://www.researchgate.net/publication/375171481_Urban_Heat_Island_Index_Change_Detection_Based_on_Land_Surface_Temperature_Normalized_Difference_Vegetation_Index_and_Normalized_Difference_Built-Up_Index_A_Case_Study
+- Assessing Vulnerability to Urban Heat: A Study of Disproportionate Heat Exposure. PMC article search result. https://pmc.ncbi.nlm.nih.gov/articles/PMC5923682/
+
+**Implementation note:**
+- If a future calibration study provides AOI-specific thresholds, this section can be replaced with a hybrid rule using LST + NDVI + NDBI instead of a pure quantile split.

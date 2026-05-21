@@ -22,6 +22,7 @@ from typing import Dict, Iterable, List, Tuple
 from workflow_core import (
     WorkflowConfig,
     build_aoi,
+    build_heat_risk_classes,
     build_feature_stack,
     build_seasonal_composite,
     compute_indices,
@@ -32,6 +33,7 @@ from workflow_core import (
     init_ee,
     load_default_project_id,
     print_band_stats,
+    print_class_distribution,
     print_collection_summary,
     print_lst_outlier_fraction,
     print_step,
@@ -50,11 +52,14 @@ SUPPORTED_EXPORT_TARGETS = {
     "ndwi": "ndwi",
     "lst": "lst_c",
     "lst_c": "lst_c",
+    "heat_risk": "heat_risk",
+    "risk": "heat_risk",
+    "labels": "heat_risk",
     "feature_stack": "feature_stack",
     "stack": "feature_stack",
 }
 
-DEFAULT_EXPORT_ORDER = ["s2_composite", "ndvi", "ndbi", "ndwi", "lst_c", "feature_stack"]
+DEFAULT_EXPORT_ORDER = ["s2_composite", "ndvi", "ndbi", "ndwi", "lst_c", "heat_risk", "feature_stack"]
 
 LOGGER_NAME = "heat_analysis"
 
@@ -81,6 +86,8 @@ def parse_args(default_project_id: str) -> argparse.Namespace:
     parser.add_argument("--target-scale", type=int, default=30, help="Target pixel size (meters) for feature stack")
     parser.add_argument("--lst-min-c", type=float, default=5.0, help="Lower plausible bound for LST screening (C)")
     parser.add_argument("--lst-max-c", type=float, default=60.0, help="Upper plausible bound for LST screening (C)")
+    parser.add_argument("--heat-risk-low-percentile", type=int, default=33, help="Lower percentile break for heat-risk classes")
+    parser.add_argument("--heat-risk-high-percentile", type=int, default=66, help="Upper percentile break for heat-risk classes")
     parser.add_argument(
         "--bbox",
         nargs=4,
@@ -175,6 +182,8 @@ def main() -> None:
         raise ValueError("--seasonal-percentile must be between 0 and 100.")
     if args.lst_min_c >= args.lst_max_c:
         raise ValueError("--lst-min-c must be lower than --lst-max-c.")
+    if not (0 <= args.heat_risk_low_percentile < args.heat_risk_high_percentile <= 100):
+        raise ValueError("Heat-risk percentiles must satisfy 0 <= low < high <= 100.")
 
     if not args.ee_project_id:
         raise ValueError("Missing Earth Engine project ID. Set EE_PROJECT_ID in .env or pass --ee-project-id.")
@@ -209,6 +218,8 @@ def main() -> None:
         "seasonal_percentile": args.seasonal_percentile,
         "lst_min_c": args.lst_min_c,
         "lst_max_c": args.lst_max_c,
+        "heat_risk_low_percentile": args.heat_risk_low_percentile,
+        "heat_risk_high_percentile": args.heat_risk_high_percentile,
         "target_scale": args.target_scale,
         "bbox": list(config.bbox),
         "export": args.export,
@@ -221,75 +232,103 @@ def main() -> None:
     logger.info("Run manifest saved to %s", manifest_path)
     logger.info("Run configuration: %s", run_manifest)
 
-    print_step("Task 1/7 - Run Configuration")
-    print(f"Date range: {args.start_date} -> {args.end_date}")
-    print(f"Composite method: {args.composite_method} | Percentile: {args.seasonal_percentile}")
-    print(f"LST bounds (C): [{args.lst_min_c}, {args.lst_max_c}] | Target scale (m): {args.target_scale}")
-    print(f"AOI bbox: {list(config.bbox)}")
-    print(f"Local log file: {log_path}")
+    print_step("Task 1/8 - Run Configuration")
+    logger.info("Date range: %s -> %s", args.start_date, args.end_date)
+    logger.info("Composite method: %s | Percentile: %s", args.composite_method, args.seasonal_percentile)
+    logger.info("LST bounds (C): [%s, %s] | Target scale (m): %s", args.lst_min_c, args.lst_max_c, args.target_scale)
+    logger.info(
+        "Heat-risk percentiles: [%s, %s]",
+        args.heat_risk_low_percentile,
+        args.heat_risk_high_percentile,
+    )
+    logger.info("AOI bbox: %s", list(config.bbox))
+    logger.info("Local log file: %s", log_path)
     if args.export:
-        print(f"Export targets: {', '.join(export_targets)}")
+        logger.info("Export targets: %s", ", ".join(export_targets))
 
     # Initialize EE session and build AOI geometry.
-    print_step("Task 2/7 - Initialize Earth Engine and AOI")
+    print_step("Task 2/8 - Initialize Earth Engine and AOI")
     init_ee(args.ee_project_id)
     aoi = build_aoi(config)
 
     # Retrieve imagery collections for optical and thermal streams.
-    print_step("Task 3/7 - Retrieve Collections")
+    print_step("Task 3/8 - Retrieve Collections")
     s2 = get_sentinel_collection(aoi, config)
     lx = get_landsat_collection(aoi, config)
     print_collection_summary("Sentinel-2", s2)
     print_collection_summary("Landsat 8/9 L2", lx)
 
     # Build seasonal composites and derive explanatory layers.
-    print_step("Task 4/7 - Build Seasonal Composites")
+    print_step("Task 4/8 - Build Seasonal Composites")
     s2_composite = build_seasonal_composite(s2, aoi, args.composite_method, args.seasonal_percentile)
     lx_composite = build_seasonal_composite(lx, aoi, args.composite_method, args.seasonal_percentile)
     s2_proj = s2_composite.select("B4").projection()
     s2_proj_info = s2_proj.getInfo() or {}
-    print(
-        "S2 composite (B4) projection: "
-        f"crs={s2_proj_info.get('crs')} | "
-        f"nominal_scale_m={s2_proj.nominalScale().getInfo()} | "
-        f"transform={s2_proj_info.get('transform')}"
+    logger.info(
+        "S2 composite (B4) projection: crs=%s | nominal_scale_m=%s | transform=%s",
+        s2_proj_info.get("crs"),
+        s2_proj.nominalScale().getInfo(),
+        s2_proj_info.get("transform"),
     )
     lx_proj = lx_composite.select("ST_B10").projection()
     lx_proj_info = lx_proj.getInfo() or {}
-    print(
-        "Landsat composite (ST_B10) projection: "
-        f"crs={lx_proj_info.get('crs')} | "
-        f"nominal_scale_m={lx_proj.nominalScale().getInfo()} | "
-        f"transform={lx_proj_info.get('transform')}"
+    logger.info(
+        "Landsat composite (ST_B10) projection: crs=%s | nominal_scale_m=%s | transform=%s",
+        lx_proj_info.get("crs"),
+        lx_proj.nominalScale().getInfo(),
+        lx_proj_info.get("transform"),
     )
 
-    print_step("Task 5/7 - Derive Indices and LST")
+    print_step("Task 5/8 - Derive Indices and LST")
     indices = compute_indices(s2_composite)
     lst_raw_c = compute_lst_celsius(lx_composite)
     print_lst_outlier_fraction(lst_raw_c, aoi, scale=30, min_c=args.lst_min_c, max_c=args.lst_max_c)
     lst_c = screen_lst_outliers(lst_raw_c, min_c=args.lst_min_c, max_c=args.lst_max_c)
 
-    print_step("Task 6/7 - Harmonize and Build Feature Stack")
-    feature_stack = build_feature_stack(indices, lst_c, target_scale=args.target_scale)
+    # Stack all Sentinel spectral bands, indices, and LST into a single multi-band image for modeling.
+    # This handles reprojection and resampling to the target scale.
+    print_step("Task 6/8 - Harmonize and Build Feature Stack")
+    feature_stack = build_feature_stack(s2_composite, indices, lst_c, target_scale=args.target_scale)
     lst_proj = lst_c.projection()
     lst_proj_info = lst_proj.getInfo() or {}
-    print(
-        "LST_C before harmonization projection: "
-        f"crs={lst_proj_info.get('crs')} | "
-        f"nominal_scale_m={lst_proj.nominalScale().getInfo()} | "
-        f"transform={lst_proj_info.get('transform')}"
+    logger.info(
+        "LST_C before harmonization projection: crs=%s | nominal_scale_m=%s | transform=%s",
+        lst_proj_info.get("crs"),
+        lst_proj.nominalScale().getInfo(),
+        lst_proj_info.get("transform"),
     )
     stack_proj = feature_stack.select("LST_C").projection()
     stack_proj_info = stack_proj.getInfo() or {}
-    print(
-        "Feature stack (LST_C band) projection: "
-        f"crs={stack_proj_info.get('crs')} | "
-        f"nominal_scale_m={stack_proj.nominalScale().getInfo()} | "
-        f"transform={stack_proj_info.get('transform')}"
+    logger.info(
+        "Feature stack (LST_C band) projection: crs=%s | nominal_scale_m=%s | transform=%s",
+        stack_proj_info.get("crs"),
+        stack_proj.nominalScale().getInfo(),
+        stack_proj_info.get("transform"),
     )
 
+    # Deduce heat-risk classes based on the distribution of LST values within the AOI, using specified percentile thresholds. 
+    print_step("Task 7/8 - Define Heat-Risk Classes")
+    heat_risk, heat_risk_thresholds = build_heat_risk_classes(
+        lst_c,
+        aoi,
+        target_scale=args.target_scale,
+        low_percentile=args.heat_risk_low_percentile,
+        high_percentile=args.heat_risk_high_percentile,
+    )
+    run_manifest["heat_risk_thresholds"] = heat_risk_thresholds
+    manifest_path.write_text(json.dumps(run_manifest, indent=2), encoding="utf-8")
+    logger.info("Heat-risk thresholds: %s", heat_risk_thresholds)
+    logger.info(
+        "Heat-risk thresholds (C): low_p%s=%s | high_p%s=%s",
+        args.heat_risk_low_percentile,
+        heat_risk_thresholds["low_threshold_c"],
+        args.heat_risk_high_percentile,
+        heat_risk_thresholds["high_threshold_c"],
+    )
+    print_class_distribution(heat_risk, aoi, scale=args.target_scale, label="HEAT_RISK")
+
     # Print key summary stats for validation before deeper analysis.
-    print_step("Task 7/7 - Validation Statistics")
+    print_step("Task 8/8 - Validation Statistics")
     print_band_stats(indices["NDVI"], aoi, scale=10, label="NDVI")
     print_band_stats(indices["NDBI"], aoi, scale=20, label="NDBI")
     print_band_stats(indices["NDWI"], aoi, scale=10, label="NDWI")
@@ -312,6 +351,7 @@ def main() -> None:
             "ndbi": (indices["NDBI"], 20, "ndbi"),
             "ndwi": (indices["NDWI"], 10, "ndwi"),
             "lst_c": (lst_c, 30, "lst_c"),
+            "heat_risk": (heat_risk, args.target_scale, "heat_risk"),
             "feature_stack": (feature_stack, args.target_scale, "feature_stack"),
         }
 
@@ -321,7 +361,7 @@ def main() -> None:
             tasks.append(export_image_to_drive(image, aoi, f"{repo_tag}_{suffix}_{date_tag}", scale=scale))
 
         for task in tasks:
-            print(f"Started export task: {task.id}")
+            logger.info("Started export task: %s", task.id)
 
 
 if __name__ == "__main__":
