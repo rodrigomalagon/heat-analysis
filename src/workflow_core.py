@@ -225,7 +225,7 @@ def print_lst_outlier_fraction(lst_c: ee.Image, aoi: ee.Geometry, scale: int, mi
     total = float(total_stats.get("LST_C", 0.0) or 0.0)
     outlier = float(outlier_stats.get("LST_C", 0.0) or 0.0)
     fraction = (outlier / total) if total > 0 else None
-    print(f"LST outlier fraction outside [{min_c}, {max_c}] C: {fraction}")
+    print(f"LST outlier fraction outside the thermal interval [{min_c}, {max_c}] C: {fraction}")
 
 
 def export_image_to_drive(image: ee.Image, aoi: ee.Geometry, description: str, scale: int) -> ee.batch.Task:
