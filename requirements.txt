@@ -1,3 +1,5 @@
 earthengine-api>=1.5.14
 python-dotenv>=1.0.0
 requests>=2.25.1
+google-api-python-client>=2.170.0
+google-auth-httplib2>=0.2.0

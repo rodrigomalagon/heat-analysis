@@ -13,12 +13,19 @@ This script runs:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import logging
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
+
+import google.auth
+from google.auth.exceptions import DefaultCredentialsError
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
 from workflow_core import (
     WorkflowConfig,
     build_aoi,
@@ -62,6 +69,170 @@ SUPPORTED_EXPORT_TARGETS = {
 DEFAULT_EXPORT_ORDER = ["s2_composite", "ndvi", "ndbi", "ndwi", "lst_c", "heat_risk", "feature_stack"]
 
 LOGGER_NAME = "heat_analysis"
+DEFAULT_DRIVE_FOLDER = "gee_exports"
+TERMINAL_TASK_STATES = {"COMPLETED", "FAILED", "CANCELLED"}
+
+
+def save_manifest(manifest_path: Path, run_manifest: dict) -> None:
+    # Keep manifest writes centralized to avoid divergence during long runs.
+    manifest_path.write_text(json.dumps(run_manifest, indent=2), encoding="utf-8")
+
+
+def ensure_data_structure(repo_root: Path) -> Dict[str, Path]:
+    # Create a consistent local data layout for inspection and downstream ML.
+    data_root = repo_root / "data"
+    structure = {
+        "data_root": data_root,
+        "inbox_root": data_root / "00_inbox",
+        "preprocessed_root": data_root / "01_preprocessed_gee",
+        "ml_ready_root": data_root / "02_ml_ready",
+        "qc_root": data_root / "qc",
+    }
+    for path in structure.values():
+        path.mkdir(parents=True, exist_ok=True)
+    return structure
+
+
+def wait_for_export_tasks(tasks: List[object], poll_seconds: int, timeout_minutes: int, logger: logging.Logger) -> List[dict]:
+    # Poll Earth Engine export tasks until all finish or timeout is reached.
+    start = time.monotonic()
+    timeout_seconds = timeout_minutes * 60
+
+    while True:
+        statuses: List[dict] = []
+        state_counts: Dict[str, int] = {}
+        for task in tasks:
+            status = task.status() or {}
+            statuses.append(status)
+            state = str(status.get("state", "UNKNOWN"))
+            state_counts[state] = state_counts.get(state, 0) + 1
+
+        logger.info("Export task states: %s", state_counts)
+        if all(str(status.get("state", "UNKNOWN")) in TERMINAL_TASK_STATES for status in statuses):
+            return statuses
+
+        elapsed = time.monotonic() - start
+        if elapsed > timeout_seconds:
+            raise TimeoutError(
+                f"Timed out after {timeout_minutes} minutes while waiting for Earth Engine export tasks."
+            )
+
+        time.sleep(max(5, poll_seconds))
+
+
+def build_drive_service() -> object:
+    # Use ADC so the script can access Drive without embedding secrets in the repo.
+    try:
+        credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/drive.readonly"])
+    except DefaultCredentialsError as exc:
+        raise RuntimeError(
+            "Google Drive credentials not found. Run 'gcloud auth application-default login' "
+            "or configure GOOGLE_APPLICATION_CREDENTIALS for a service account with Drive read access."
+        ) from exc
+    return build("drive", "v3", credentials=credentials, cache_discovery=False)
+
+
+def resolve_drive_folder_id(drive_service: object, folder_name: str) -> str:
+    # Pick the most recently modified folder with the configured name.
+    response = drive_service.files().list(
+        q=(
+            "mimeType='application/vnd.google-apps.folder' "
+            f"and trashed=false and name='{folder_name}'"
+        ),
+        fields="files(id,name,modifiedTime)",
+        orderBy="modifiedTime desc",
+        pageSize=20,
+    ).execute()
+    folders = response.get("files", [])
+    if not folders:
+        raise RuntimeError(f"Drive folder '{folder_name}' was not found.")
+    return str(folders[0]["id"])
+
+
+def list_drive_files_for_prefix(drive_service: object, folder_id: str, file_prefix: str) -> List[dict]:
+    # Collect all tiles/files emitted for one export prefix.
+    query = f"'{folder_id}' in parents and trashed=false and name contains '{file_prefix}'"
+    page_token = None
+    files: List[dict] = []
+    while True:
+        response = drive_service.files().list(
+            q=query,
+            fields="nextPageToken,files(id,name,size,md5Checksum,modifiedTime,mimeType)",
+            pageSize=1000,
+            orderBy="name asc",
+            pageToken=page_token,
+        ).execute()
+        files.extend(response.get("files", []))
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            break
+    return [item for item in files if item.get("mimeType") != "application/vnd.google-apps.folder"]
+
+
+def download_drive_file(drive_service: object, file_id: str, destination: Path) -> None:
+    # Stream file bytes to disk to support large GeoTIFF exports.
+    request = drive_service.files().get_media(fileId=file_id)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.open("wb") as handle:
+        downloader = MediaIoBaseDownload(handle, request)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+
+
+def download_exported_files_from_drive(
+    drive_folder_name: str,
+    export_descriptions: List[str],
+    destination_dir: Path,
+    poll_seconds: int,
+    timeout_minutes: int,
+    logger: logging.Logger,
+) -> List[dict]:
+    # Download only files associated with the specific export prefixes from this run.
+    drive_service = build_drive_service()
+    folder_id = resolve_drive_folder_id(drive_service, drive_folder_name)
+    logger.info("Resolved Drive folder '%s' to id %s", drive_folder_name, folder_id)
+
+    downloaded: List[dict] = []
+    for description in export_descriptions:
+        # EE task completion can precede Drive file visibility by a short delay.
+        start = time.monotonic()
+        timeout_seconds = timeout_minutes * 60
+        matched_files: List[dict] = []
+        while True:
+            matched_files = list_drive_files_for_prefix(drive_service, folder_id, description)
+            if matched_files:
+                break
+            elapsed = time.monotonic() - start
+            if elapsed > timeout_seconds:
+                raise TimeoutError(
+                    f"Drive files for export prefix '{description}' did not appear within {timeout_minutes} minutes."
+                )
+            logger.info(
+                "Waiting for Drive files for prefix '%s' (elapsed %.0fs)",
+                description,
+                elapsed,
+            )
+            time.sleep(max(5, poll_seconds))
+
+        for item in matched_files:
+            filename = str(item.get("name", "unnamed_file"))
+            destination = destination_dir / filename
+            download_drive_file(drive_service, str(item["id"]), destination)
+            downloaded.append(
+                {
+                    "export_prefix": description,
+                    "file_id": item.get("id"),
+                    "name": filename,
+                    "size": item.get("size"),
+                    "md5": item.get("md5Checksum"),
+                    "modified_time": item.get("modifiedTime"),
+                    "local_path": str(destination),
+                }
+            )
+            logger.info("Downloaded Drive file: %s", destination)
+
+    return downloaded
 
 
 def parse_args(default_project_id: str) -> argparse.Namespace:
@@ -107,6 +278,40 @@ def parse_args(default_project_id: str) -> argparse.Namespace:
             "s2|s2_composite, ndvi, ndbi, ndwi, lst|lst_c, stack|feature_stack. "
             "You can pass space-separated or comma-separated values."
         ),
+    )
+    parser.add_argument(
+        "--download-drive",
+        action="store_true",
+        help="Wait for export tasks and download exported files from Google Drive into data/00_inbox/<run_id>",
+    )
+    parser.add_argument(
+        "--drive-folder",
+        default=DEFAULT_DRIVE_FOLDER,
+        help="Google Drive folder that receives EE exports",
+    )
+    parser.add_argument(
+        "--task-poll-seconds",
+        type=int,
+        default=30,
+        help="Polling interval in seconds while waiting for Earth Engine export tasks",
+    )
+    parser.add_argument(
+        "--task-timeout-minutes",
+        type=int,
+        default=180,
+        help="Maximum time to wait for Earth Engine export tasks before aborting",
+    )
+    parser.add_argument(
+        "--drive-file-poll-seconds",
+        type=int,
+        default=15,
+        help="Polling interval in seconds while waiting for exported files to appear in Drive",
+    )
+    parser.add_argument(
+        "--drive-file-timeout-minutes",
+        type=int,
+        default=20,
+        help="Maximum time to wait for each export prefix to appear in Drive",
     )
     return parser.parse_args()
 
@@ -187,8 +392,11 @@ def main() -> None:
 
     if not args.ee_project_id:
         raise ValueError("Missing Earth Engine project ID. Set EE_PROJECT_ID in .env or pass --ee-project-id.")
+    if args.download_drive and not args.export:
+        raise ValueError("--download-drive requires --export so the run has known export targets.")
 
     repo_root = Path(__file__).resolve().parents[1]
+    data_paths = ensure_data_structure(repo_root)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     log_path = configure_logging(repo_root / "logs", run_id)
     logger = logging.getLogger(LOGGER_NAME)
@@ -224,10 +432,13 @@ def main() -> None:
         "bbox": list(config.bbox),
         "export": args.export,
         "export_targets": export_targets if args.export else [],
+        "download_drive": args.download_drive,
+        "drive_folder": args.drive_folder if args.download_drive else None,
         "log_path": str(log_path),
+        "inbox_run_dir": str((data_paths["inbox_root"] / run_id).resolve()) if args.download_drive else None,
     }
     manifest_path = log_path.with_suffix(".json")
-    manifest_path.write_text(json.dumps(run_manifest, indent=2), encoding="utf-8")
+    save_manifest(manifest_path, run_manifest)
 
     logger.info("Run manifest saved to %s", manifest_path)
     logger.info("Run configuration: %s", run_manifest)
@@ -316,7 +527,7 @@ def main() -> None:
         high_percentile=args.heat_risk_high_percentile,
     )
     run_manifest["heat_risk_thresholds"] = heat_risk_thresholds
-    manifest_path.write_text(json.dumps(run_manifest, indent=2), encoding="utf-8")
+    save_manifest(manifest_path, run_manifest)
     logger.info("Heat-risk thresholds: %s", heat_risk_thresholds)
     logger.info(
         "Heat-risk thresholds (C): low_p%s=%s | high_p%s=%s",
@@ -356,12 +567,42 @@ def main() -> None:
         }
 
         tasks = []
+        export_descriptions: List[str] = []
         for target in export_targets:
             image, scale, suffix = export_payload[target]
-            tasks.append(export_image_to_drive(image, aoi, f"{repo_tag}_{suffix}_{date_tag}", scale=scale))
+            description = f"{repo_tag}_{suffix}_{date_tag}"
+            export_descriptions.append(description)
+            tasks.append(export_image_to_drive(image, aoi, description, scale=scale))
 
+        run_manifest["export_task_descriptions"] = export_descriptions
+        run_manifest["export_task_ids"] = [task.id for task in tasks]
+        save_manifest(manifest_path, run_manifest)
         for task in tasks:
             logger.info("Started export task: %s", task.id)
+
+        if args.download_drive:
+            print_step("Export - Wait for task completion")
+            statuses = wait_for_export_tasks(tasks, args.task_poll_seconds, args.task_timeout_minutes, logger)
+            run_manifest["export_task_statuses"] = statuses
+            save_manifest(manifest_path, run_manifest)
+
+            failed = [status for status in statuses if str(status.get("state")) != "COMPLETED"]
+            if failed:
+                raise RuntimeError(f"Some export tasks did not complete successfully: {failed}")
+
+            print_step("Export - Download from Google Drive")
+            inbox_run_dir = data_paths["inbox_root"] / run_id
+            downloaded = download_exported_files_from_drive(
+                drive_folder_name=args.drive_folder,
+                export_descriptions=export_descriptions,
+                destination_dir=inbox_run_dir,
+                poll_seconds=args.drive_file_poll_seconds,
+                timeout_minutes=args.drive_file_timeout_minutes,
+                logger=logger,
+            )
+            run_manifest["downloaded_files"] = downloaded
+            run_manifest["downloaded_file_count"] = len(downloaded)
+            save_manifest(manifest_path, run_manifest)
 
 
 if __name__ == "__main__":

@@ -23,4 +23,15 @@ Thumbs.db
 # Project-specific
 local_documentation
 .env
-logs/
+logs
+
+# Data
+data/00_inbox/**
+data/01_preprocessed_gee/**
+data/02_ml_ready/**
+data/qc/**
+!data/README.md
+!data/00_inbox/.gitkeep
+!data/01_preprocessed_gee/.gitkeep
+!data/02_ml_ready/.gitkeep
+!data/qc/.gitkeep

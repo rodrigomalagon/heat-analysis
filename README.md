@@ -14,15 +14,6 @@ See [SCIENTIFIC_WORKFLOW.md](SCIENTIFIC_WORKFLOW.md) for detailed methodology, s
 
 ## Python Workflow
 
-This repository also includes a Python workflow for steps 1-6 of the heat analysis:
-
-- AOI setup
-- Sentinel-2 retrieval and composite
-- NDVI, NDBI, NDWI generation
-- Landsat thermal retrieval and composite
-- Preliminary LST generation in Celsius
-- Feature stack generation (NDVI, NDBI, NDWI, LST)
-
 ### First-time setup
 
 ```powershell
@@ -73,10 +64,25 @@ python .\src\heat_workflow.py --composite-method percentile --seasonal-percentil
 python .\src\heat_workflow.py --export
 ```
 
+### Run, wait for task completion, and download exported files from Drive
+
+```powershell
+python .\src\heat_workflow.py --export --download-drive
+```
+
+Downloaded files are saved under `data/00_inbox/<run_id>/`.
+
 ### Run and export only selected outputs
 
 ```powershell
 python .\src\heat_workflow.py --export-targets ndvi lst stack
+```
+
+This can be combined with Drive download. For example, if only `stack` is exported,
+only the stack export files are downloaded:
+
+```powershell
+python .\src\heat_workflow.py --export --export-targets stack --download-drive
 ```
 
 You can also pass comma-separated values, for example:
@@ -93,6 +99,22 @@ python .\src\heat_workflow.py --export --export-targets ndvi,lst,feature_stack
 - LST outlier bounds are configurable with `--lst-min-c` and `--lst-max-c`.
 - Feature stack grid is configurable with `--target-scale`.
 - Export tasks are asynchronous Earth Engine tasks and will appear in your EE Tasks panel.
+- With `--download-drive`, the script polls export task status, waits until tasks complete, then downloads matching files from the configured Drive folder (default `gee_exports`).
+- Drive download uses Google Application Default Credentials (ADC). Configure once with:
+
+```powershell
+gcloud auth application-default login
+```
+
+- Polling is configurable with `--task-poll-seconds` and `--task-timeout-minutes`.
+- Drive file appearance latency is handled by polling; tune with `--drive-file-poll-seconds` and `--drive-file-timeout-minutes`.
+
+## Data Folder Structure
+
+- `data/00_inbox/`: raw downloaded exports from Drive, organized per run id.
+- `data/01_preprocessed_gee/`: curated GEE outputs accepted after QC.
+- `data/02_ml_ready/`: final files used by the ML phase.
+- `data/qc/`: visual checks and QA artifacts.
 
 
 ## GEE Sync Workflow
