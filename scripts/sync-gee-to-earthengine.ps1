@@ -1,4 +1,4 @@
-param(
+﻿param(
     # Sync direction: push local gee -> Earth Engine, or pull Earth Engine -> local gee.
     [ValidateSet("push", "pull")]
     [string]$Action = "pull",
@@ -25,6 +25,8 @@ param(
 # Stop on errors so sync never continues in a partial/unsafe state.
 $ErrorActionPreference = "Stop"
 
+# Receives: Function inputs declared in the signature for Require-Command.
+# Produces: Return value and side effects defined by Require-Command.
 function Require-Command {
     param([string]$Name)
 
@@ -34,6 +36,8 @@ function Require-Command {
     }
 }
 
+# Receives: Function inputs declared in the signature for Load-DotEnv.
+# Produces: Return value and side effects defined by Load-DotEnv.
 function Load-DotEnv {
     param([string]$FilePath)
 

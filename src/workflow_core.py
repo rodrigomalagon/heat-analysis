@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"""Shared Earth Engine helpers for Castelló heat workflows."""
+﻿#!/usr/bin/env python3
+"""Shared Earth Engine helpers for CastellÃ³ heat workflows."""
 
 from __future__ import annotations
 
@@ -27,12 +27,16 @@ class WorkflowConfig:
     bbox: tuple[float, float, float, float]
 
 
+# Receives: Function inputs declared in the signature for load_default_project_id.
+# Produces: Return value and side effects defined by load_default_project_id.
 def load_default_project_id() -> str:
     # Load local environment variables and normalize project ID value.
     load_dotenv()
     return os.getenv("EE_PROJECT_ID", "").strip().strip('"').strip("'")
 
 
+# Receives: Function inputs declared in the signature for init_ee.
+# Produces: Return value and side effects defined by init_ee.
 def init_ee(project_id: str) -> None:
     """Initialize Earth Engine for the provided Cloud project."""
     try:
@@ -42,11 +46,15 @@ def init_ee(project_id: str) -> None:
         ee.Initialize(project=project_id)
 
 
+# Receives: Function inputs declared in the signature for build_aoi.
+# Produces: Return value and side effects defined by build_aoi.
 def build_aoi(config: WorkflowConfig) -> ee.Geometry:
     # Build AOI geometry from configured bbox.
     return ee.Geometry.Rectangle(list(config.bbox))
 
 
+# Receives: Function inputs declared in the signature for get_sentinel_collection.
+# Produces: Return value and side effects defined by get_sentinel_collection.
 def get_sentinel_collection(aoi: ee.Geometry, config: WorkflowConfig) -> ee.ImageCollection:
     # Retrieve Sentinel-2 SR scenes constrained by AOI, dates, and cloudiness.
     # Apply per-pixel masking to reduce cloud/shadow contamination before compositing.
@@ -59,6 +67,8 @@ def get_sentinel_collection(aoi: ee.Geometry, config: WorkflowConfig) -> ee.Imag
     )
 
 
+# Receives: Function inputs declared in the signature for get_landsat_collection.
+# Produces: Return value and side effects defined by get_landsat_collection.
 def get_landsat_collection(aoi: ee.Geometry, config: WorkflowConfig) -> ee.ImageCollection:
     # Merge Landsat 8 and 9 L2 collections for broader thermal coverage.
     l8 = (
@@ -78,6 +88,8 @@ def get_landsat_collection(aoi: ee.Geometry, config: WorkflowConfig) -> ee.Image
     return l8.merge(l9).sort("system:time_start")
 
 
+# Receives: Function inputs declared in the signature for mask_sentinel2_sr.
+# Produces: Return value and side effects defined by mask_sentinel2_sr.
 def mask_sentinel2_sr(image: ee.Image) -> ee.Image:
     # Mask cloud/shadow/cirrus/snow using Scene Classification Layer (SCL).
     # Full class references: SCIENTIFIC_WORKFLOW.md
@@ -94,6 +106,8 @@ def mask_sentinel2_sr(image: ee.Image) -> ee.Image:
     return image.updateMask(valid)
 
 
+# Receives: Function inputs declared in the signature for mask_landsat_l2.
+# Produces: Return value and side effects defined by mask_landsat_l2.
 def mask_landsat_l2(image: ee.Image) -> ee.Image:
     # Mask fill, cloud, cloud shadow, cirrus, snow, and radiometric saturation.
     # Full bit references: SCIENTIFIC_WORKFLOW.md
@@ -110,11 +124,15 @@ def mask_landsat_l2(image: ee.Image) -> ee.Image:
     return image.updateMask(clear).updateMask(nonsaturated)
 
 
+# Receives: Function inputs declared in the signature for build_median_composite.
+# Produces: Return value and side effects defined by build_median_composite.
 def build_median_composite(collection: ee.ImageCollection, aoi: ee.Geometry) -> ee.Image:
     # Use median reduction to suppress outliers and clip to AOI.
     return collection.median().clip(aoi)
 
 
+# Receives: Function inputs declared in the signature for build_percentile_composite.
+# Produces: Return value and side effects defined by build_percentile_composite.
 def build_percentile_composite(collection: ee.ImageCollection, aoi: ee.Geometry, percentile: int) -> ee.Image:
     # Seasonal percentile composite is robust to residual haze/cloud artifacts.
     reduced = collection.reduce(ee.Reducer.percentile([percentile]))
@@ -123,6 +141,8 @@ def build_percentile_composite(collection: ee.ImageCollection, aoi: ee.Geometry,
     return reduced.select(pct_bands, source_bands).clip(aoi)
 
 
+# Receives: Function inputs declared in the signature for build_seasonal_composite.
+# Produces: Return value and side effects defined by build_seasonal_composite.
 def build_seasonal_composite(
     collection: ee.ImageCollection,
     aoi: ee.Geometry,
@@ -137,6 +157,8 @@ def build_seasonal_composite(
     raise ValueError(f"Unsupported composite method: {method}")
 
 
+# Receives: Function inputs declared in the signature for compute_indices.
+# Produces: Return value and side effects defined by compute_indices.
 def compute_indices(s2_composite: ee.Image) -> Dict[str, ee.Image]:
     # Compute vegetation, built-up, and moisture proxies.
     ndvi = s2_composite.normalizedDifference(["B8", "B4"]).rename("NDVI")
@@ -145,6 +167,8 @@ def compute_indices(s2_composite: ee.Image) -> Dict[str, ee.Image]:
     return {"NDVI": ndvi, "NDBI": ndbi, "NDWI": ndwi}
 
 
+# Receives: Function inputs declared in the signature for compute_lst_celsius.
+# Produces: Return value and side effects defined by compute_lst_celsius.
 def compute_lst_celsius(lx_composite: ee.Image) -> ee.Image:
     # Source for ST_B10 scaling constants (Collection 2, Level 2 ST):
     # Centralized references: SCIENTIFIC_WORKFLOW.md
@@ -157,12 +181,16 @@ def compute_lst_celsius(lx_composite: ee.Image) -> ee.Image:
     return lx_composite.select("ST_B10").multiply(0.00341802).add(149.0).subtract(273.15).rename("LST_C")
 
 
+# Receives: Function inputs declared in the signature for screen_lst_outliers.
+# Produces: Return value and side effects defined by screen_lst_outliers.
 def screen_lst_outliers(lst_c: ee.Image, min_c: float = 5.0, max_c: float = 60.0) -> ee.Image:
     # Keep physically plausible summer LST values and mask likely outliers.
     valid = lst_c.gte(min_c).And(lst_c.lte(max_c))
     return lst_c.updateMask(valid).rename("LST_C")
 
 
+# Receives: Function inputs declared in the signature for build_feature_stack.
+# Produces: Return value and side effects defined by build_feature_stack.
 def build_feature_stack(
     s2_composite: ee.Image,
     indices: Dict[str, ee.Image],
@@ -184,6 +212,8 @@ def build_feature_stack(
     return stack.updateMask(common_mask)
 
 
+# Receives: Function inputs declared in the signature for build_heat_risk_classes.
+# Produces: Return value and side effects defined by build_heat_risk_classes.
 def build_heat_risk_classes(
     lst_c: ee.Image,
     aoi: ee.Geometry,
@@ -221,6 +251,8 @@ def build_heat_risk_classes(
     }
 
 
+# Receives: Function inputs declared in the signature for print_collection_summary.
+# Produces: Return value and side effects defined by print_collection_summary.
 def print_collection_summary(name: str, collection: ee.ImageCollection) -> None:
     # Retrieve lightweight metadata to confirm data availability.
     count = collection.size().getInfo()
@@ -230,6 +262,8 @@ def print_collection_summary(name: str, collection: ee.ImageCollection) -> None:
     LOGGER.info(message)
 
 
+# Receives: Function inputs declared in the signature for print_band_stats.
+# Produces: Return value and side effects defined by print_band_stats.
 def print_band_stats(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) -> None:
     # Print min/max/mean for quick numerical sanity checks.
     stats = image.reduceRegion(
@@ -243,6 +277,8 @@ def print_band_stats(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) 
     LOGGER.info(message)
 
 
+# Receives: Function inputs declared in the signature for print_valid_pixel_fraction.
+# Produces: Return value and side effects defined by print_valid_pixel_fraction.
 def print_valid_pixel_fraction(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) -> None:
     # Report non-null pixel fraction for quick data coverage sanity checks.
     band_name = image.bandNames().getInfo()[0]
@@ -258,6 +294,8 @@ def print_valid_pixel_fraction(image: ee.Image, aoi: ee.Geometry, scale: int, la
     LOGGER.info(message)
 
 
+# Receives: Function inputs declared in the signature for print_lst_outlier_fraction.
+# Produces: Return value and side effects defined by print_lst_outlier_fraction.
 def print_lst_outlier_fraction(lst_c: ee.Image, aoi: ee.Geometry, scale: int, min_c: float, max_c: float) -> None:
     # Report fraction of LST pixels outside accepted physical bounds.
     total_stats = lst_c.reduceRegion(
@@ -281,6 +319,8 @@ def print_lst_outlier_fraction(lst_c: ee.Image, aoi: ee.Geometry, scale: int, mi
     LOGGER.info(message)
 
 
+# Receives: Function inputs declared in the signature for print_class_distribution.
+# Produces: Return value and side effects defined by print_class_distribution.
 def print_class_distribution(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) -> None:
     # Report class counts so the heat-risk target can be checked quickly.
     band_name = image.bandNames().getInfo()[0]
@@ -296,14 +336,22 @@ def print_class_distribution(image: ee.Image, aoi: ee.Geometry, scale: int, labe
     LOGGER.info(message)
 
 
-def export_image_to_drive(image: ee.Image, aoi: ee.Geometry, description: str, scale: int) -> ee.batch.Task:
+# Receives: Function inputs declared in the signature for export_image_to_drive.
+# Produces: Return value and side effects defined by export_image_to_drive.
+def export_image_to_drive(
+    image: ee.Image,
+    aoi: ee.Geometry,
+    description: str,
+    scale: int,
+    drive_folder: str,
+) -> ee.batch.Task:
     # Normalize dtype at export boundary so all exported bands are consistent.
     image = image.toFloat()
     # Start an asynchronous GeoTIFF export to Google Drive.
     task = ee.batch.Export.image.toDrive(
         image=image,
         description=description,
-        folder="gee_exports",
+        folder=drive_folder,
         fileNamePrefix=description,
         region=aoi,
         scale=scale,
@@ -313,6 +361,34 @@ def export_image_to_drive(image: ee.Image, aoi: ee.Geometry, description: str, s
     return task
 
 
+# Receives: Function inputs declared in the signature for export_image_to_cloud_storage.
+# Produces: Return value and side effects defined by export_image_to_cloud_storage.
+def export_image_to_cloud_storage(
+    image: ee.Image,
+    aoi: ee.Geometry,
+    description: str,
+    scale: int,
+    bucket: str,
+    file_name_prefix: str,
+) -> ee.batch.Task:
+    # Normalize dtype at export boundary so all exported bands are consistent.
+    image = image.toFloat()
+    # Start an asynchronous GeoTIFF export to Google Cloud Storage.
+    task = ee.batch.Export.image.toCloudStorage(
+        image=image,
+        description=description,
+        bucket=bucket,
+        fileNamePrefix=file_name_prefix,
+        region=aoi,
+        scale=scale,
+        maxPixels=1e13,
+    )
+    task.start()
+    return task
+
+
+# Receives: Function inputs declared in the signature for print_step.
+# Produces: Return value and side effects defined by print_step.
 def print_step(title: str) -> None:
     # Emit a compact step banner so users can follow long workflow runs.
     message = f"\n=== {title} ==="

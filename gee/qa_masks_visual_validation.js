@@ -1,4 +1,4 @@
-// QA mask visual validation for Sentinel-2 and Landsat 8/9 in Castelló de la Plana.
+﻿// QA mask visual validation for Sentinel-2 and Landsat 8/9 in CastellÃ³ de la Plana.
 
 // ================================
 // 1. Area of interest and season
@@ -13,6 +13,8 @@ Map.addLayer(aoi, {color: 'red'}, 'AOI');
 // ================================
 // 2. Sentinel-2 mask procedure
 // ================================
+// Receives: Function inputs declared in the signature for maskSentinel2Sr.
+// Produces: Return value and side effects defined by maskSentinel2Sr.
 function maskSentinel2Sr(image) {
   var scl = image.select('SCL');
   var valid = scl.neq(0)
@@ -65,6 +67,8 @@ Map.addLayer(
 // ================================
 // 3. Landsat 8/9 mask procedure
 // ================================
+// Receives: Function inputs declared in the signature for maskLandsatL2.
+// Produces: Return value and side effects defined by maskLandsatL2.
 function maskLandsatL2(image) {
   var qaPixel = image.select('QA_PIXEL');
   var clear = qaPixel.bitwiseAnd(1 << 0).eq(0)

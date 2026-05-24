@@ -1,7 +1,7 @@
-// A JS code for Landsat 8 catalog validation in Castelló de la Plana, Spain
+﻿// A JS code for Landsat 8 catalog validation in CastellÃ³ de la Plana, Spain
 
 // ================================
-// 1. Area of interest: Castelló de la Plana
+// 1. Area of interest: CastellÃ³ de la Plana
 // Replace with a more precise polygon later
 // ================================
 var aoi = ee.Geometry.Rectangle([-0.25, 39.7, 0.15, 40.10]);

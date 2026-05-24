@@ -1,4 +1,4 @@
-/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+﻿/**** Start of imports. If edited, may not auto-convert in the playground. ****/
 var geometry = 
     /* color: #d63000 */
     /* shown: false */
@@ -13,10 +13,10 @@ var geometry =
           [0.17802411946043595, 39.77393143020609],
           [0.17802411946043595, 40.12975735718408]]], null, false);
 /***** End of imports. If edited, may not auto-convert in the playground. *****/
-// A JS code for Sentinel-2 catalog validation in Castelló de la Plana, Spain
+// A JS code for Sentinel-2 catalog validation in CastellÃ³ de la Plana, Spain
 
 // ================================
-// 1. Area of interest: Castelló de la Plana
+// 1. Area of interest: CastellÃ³ de la Plana
 // Replace with a more precise polygon later
 // ================================
 var aoi = ee.Geometry.Rectangle([-0.25, 39.7, 0.15, 40.10]);

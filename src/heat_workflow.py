@@ -1,5 +1,5 @@
-#!/usr/bin/env python3
-"""Production workflow for Castelló urban heat analysis.
+﻿#!/usr/bin/env python3
+"""Production workflow for CastellÃ³ urban heat analysis.
 
 This script runs:
 1) AOI setup
@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 
 import google.auth
+from google.cloud import storage
 from google.auth.exceptions import DefaultCredentialsError
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
@@ -34,6 +35,7 @@ from workflow_core import (
     build_seasonal_composite,
     compute_indices,
     compute_lst_celsius,
+    export_image_to_cloud_storage,
     export_image_to_drive,
     get_landsat_collection,
     get_sentinel_collection,
@@ -70,14 +72,19 @@ DEFAULT_EXPORT_ORDER = ["s2_composite", "ndvi", "ndbi", "ndwi", "lst_c", "heat_r
 
 LOGGER_NAME = "heat_analysis"
 DEFAULT_DRIVE_FOLDER = "gee_exports"
+DEFAULT_GCS_PREFIX = "gee_exports"
 TERMINAL_TASK_STATES = {"COMPLETED", "FAILED", "CANCELLED"}
 
 
+# Receives: Function inputs declared in the signature for save_manifest.
+# Produces: Return value and side effects defined by save_manifest.
 def save_manifest(manifest_path: Path, run_manifest: dict) -> None:
     # Keep manifest writes centralized to avoid divergence during long runs.
     manifest_path.write_text(json.dumps(run_manifest, indent=2), encoding="utf-8")
 
 
+# Receives: Function inputs declared in the signature for ensure_data_structure.
+# Produces: Return value and side effects defined by ensure_data_structure.
 def ensure_data_structure(repo_root: Path) -> Dict[str, Path]:
     # Create a consistent local data layout for inspection and downstream ML.
     data_root = repo_root / "data"
@@ -93,6 +100,8 @@ def ensure_data_structure(repo_root: Path) -> Dict[str, Path]:
     return structure
 
 
+# Receives: Function inputs declared in the signature for wait_for_export_tasks.
+# Produces: Return value and side effects defined by wait_for_export_tasks.
 def wait_for_export_tasks(tasks: List[object], poll_seconds: int, timeout_minutes: int, logger: logging.Logger) -> List[dict]:
     # Poll Earth Engine export tasks until all finish or timeout is reached.
     start = time.monotonic()
@@ -120,6 +129,8 @@ def wait_for_export_tasks(tasks: List[object], poll_seconds: int, timeout_minute
         time.sleep(max(5, poll_seconds))
 
 
+# Receives: Function inputs declared in the signature for build_drive_service.
+# Produces: Return value and side effects defined by build_drive_service.
 def build_drive_service() -> object:
     # Use ADC so the script can access Drive without embedding secrets in the repo.
     try:
@@ -132,6 +143,22 @@ def build_drive_service() -> object:
     return build("drive", "v3", credentials=credentials, cache_discovery=False)
 
 
+# Receives: Function inputs declared in the signature for build_storage_client.
+# Produces: Return value and side effects defined by build_storage_client.
+def build_storage_client() -> object:
+    # Use ADC so the script can access GCS without embedding secrets in the repo.
+    try:
+        credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/devstorage.read_only"])
+    except DefaultCredentialsError as exc:
+        raise RuntimeError(
+            "Google Cloud Storage credentials not found. Run 'gcloud auth application-default login' "
+            "or configure GOOGLE_APPLICATION_CREDENTIALS for a service account with Storage read access."
+        ) from exc
+    return storage.Client(credentials=credentials)
+
+
+# Receives: Function inputs declared in the signature for resolve_drive_folder_id.
+# Produces: Return value and side effects defined by resolve_drive_folder_id.
 def resolve_drive_folder_id(drive_service: object, folder_name: str) -> str:
     # Pick the most recently modified folder with the configured name.
     response = drive_service.files().list(
@@ -149,6 +176,8 @@ def resolve_drive_folder_id(drive_service: object, folder_name: str) -> str:
     return str(folders[0]["id"])
 
 
+# Receives: Function inputs declared in the signature for list_drive_files_for_prefix.
+# Produces: Return value and side effects defined by list_drive_files_for_prefix.
 def list_drive_files_for_prefix(drive_service: object, folder_id: str, file_prefix: str) -> List[dict]:
     # Collect all tiles/files emitted for one export prefix.
     query = f"'{folder_id}' in parents and trashed=false and name contains '{file_prefix}'"
@@ -169,6 +198,8 @@ def list_drive_files_for_prefix(drive_service: object, folder_id: str, file_pref
     return [item for item in files if item.get("mimeType") != "application/vnd.google-apps.folder"]
 
 
+# Receives: Function inputs declared in the signature for download_drive_file.
+# Produces: Return value and side effects defined by download_drive_file.
 def download_drive_file(drive_service: object, file_id: str, destination: Path) -> None:
     # Stream file bytes to disk to support large GeoTIFF exports.
     request = drive_service.files().get_media(fileId=file_id)
@@ -180,6 +211,8 @@ def download_drive_file(drive_service: object, file_id: str, destination: Path) 
             _, done = downloader.next_chunk()
 
 
+# Receives: Function inputs declared in the signature for download_exported_files_from_drive.
+# Produces: Return value and side effects defined by download_exported_files_from_drive.
 def download_exported_files_from_drive(
     drive_folder_name: str,
     export_descriptions: List[str],
@@ -235,8 +268,223 @@ def download_exported_files_from_drive(
     return downloaded
 
 
+# Receives: Function inputs declared in the signature for build_gcs_object_prefix.
+# Produces: Return value and side effects defined by build_gcs_object_prefix.
+def build_gcs_object_prefix(base_prefix: str, description: str) -> str:
+    # Keep object prefixes normalized to avoid accidental double-slashes.
+    normalized = base_prefix.strip("/")
+    if not normalized:
+        return description
+    return f"{normalized}/{description}"
+
+
+# Receives: Function inputs declared in the signature for list_gcs_blobs_for_prefix.
+# Produces: Return value and side effects defined by list_gcs_blobs_for_prefix.
+def list_gcs_blobs_for_prefix(storage_client: object, bucket_name: str, object_prefix: str) -> List[object]:
+    # Collect all files emitted for one export object prefix.
+    blobs = storage_client.list_blobs(bucket_name, prefix=object_prefix)
+    return [blob for blob in blobs if not str(blob.name).endswith("/")]
+
+
+# Receives: Function inputs declared in the signature for download_exported_files_from_gcs.
+# Produces: Return value and side effects defined by download_exported_files_from_gcs.
+def download_exported_files_from_gcs(
+    bucket_name: str,
+    export_object_prefixes: List[str],
+    destination_dir: Path,
+    poll_seconds: int,
+    timeout_minutes: int,
+    logger: logging.Logger,
+) -> List[dict]:
+    # Download only files associated with the specific export prefixes from this run.
+    storage_client = build_storage_client()
+    downloaded: List[dict] = []
+
+    for object_prefix in export_object_prefixes:
+        # EE task completion can precede object listing visibility by a short delay.
+        start = time.monotonic()
+        timeout_seconds = timeout_minutes * 60
+        matched_blobs: List[object] = []
+        while True:
+            matched_blobs = list_gcs_blobs_for_prefix(storage_client, bucket_name, object_prefix)
+            if matched_blobs:
+                break
+            elapsed = time.monotonic() - start
+            if elapsed > timeout_seconds:
+                raise TimeoutError(
+                    f"GCS objects for export prefix '{object_prefix}' did not appear within {timeout_minutes} minutes."
+                )
+            logger.info(
+                "Waiting for GCS objects for prefix '%s' (elapsed %.0fs)",
+                object_prefix,
+                elapsed,
+            )
+            time.sleep(max(5, poll_seconds))
+
+        for blob in matched_blobs:
+            filename = Path(str(blob.name)).name
+            destination = destination_dir / filename
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            blob.download_to_filename(str(destination))
+            downloaded.append(
+                {
+                    "export_prefix": object_prefix,
+                    "bucket": bucket_name,
+                    "object_name": blob.name,
+                    "name": filename,
+                    "size": blob.size,
+                    "md5": blob.md5_hash,
+                    "updated": blob.updated.isoformat() if blob.updated else None,
+                    "local_path": str(destination),
+                }
+            )
+            logger.info("Downloaded GCS object: gs://%s/%s -> %s", bucket_name, blob.name, destination)
+
+    return downloaded
+
+
+# Receives: Function inputs declared in the signature for start_export_tasks.
+# Produces: Return value and side effects defined by start_export_tasks.
+def start_export_tasks(
+    args: argparse.Namespace,
+    aoi: object,
+    export_targets: List[str],
+    export_payload: Dict[str, Tuple[object, int, str]],
+    repo_tag: str,
+    date_tag: str,
+) -> Tuple[List[object], List[str], List[str]]:
+    # Build and start EE export tasks for the selected destination backend.
+    tasks: List[object] = []
+    export_descriptions: List[str] = []
+    export_object_prefixes: List[str] = []
+
+    for target in export_targets:
+        image, scale, suffix = export_payload[target]
+        description = f"{repo_tag}_{suffix}_{date_tag}"
+        export_descriptions.append(description)
+
+        if args.export_destination == "gcs":
+            object_prefix = build_gcs_object_prefix(args.gcs_prefix, description)
+            export_object_prefixes.append(object_prefix)
+            task = export_image_to_cloud_storage(
+                image,
+                aoi,
+                description,
+                scale=scale,
+                bucket=args.gcs_bucket,
+                file_name_prefix=object_prefix,
+            )
+        else:
+            task = export_image_to_drive(
+                image=image,
+                aoi=aoi,
+                description=description,
+                scale=scale,
+                drive_folder=args.drive_folder,
+            )
+
+        tasks.append(task)
+
+    return tasks, export_descriptions, export_object_prefixes
+
+
+# Receives: Function inputs declared in the signature for download_exports_by_destination.
+# Produces: Return value and side effects defined by download_exports_by_destination.
+def download_exports_by_destination(
+    args: argparse.Namespace,
+    export_descriptions: List[str],
+    export_object_prefixes: List[str],
+    destination_dir: Path,
+    logger: logging.Logger,
+) -> List[dict]:
+    # Route post-export download through the destination-specific implementation.
+    if args.download_gcs:
+        print_step("Export - Download from Google Cloud Storage")
+        return download_exported_files_from_gcs(
+            bucket_name=args.gcs_bucket,
+            export_object_prefixes=export_object_prefixes,
+            destination_dir=destination_dir,
+            poll_seconds=args.gcs_file_poll_seconds,
+            timeout_minutes=args.gcs_file_timeout_minutes,
+            logger=logger,
+        )
+    else:
+        print_step("Export - Download from Google Drive")
+        return download_exported_files_from_drive(
+            drive_folder_name=args.drive_folder,
+            export_descriptions=export_descriptions,
+            destination_dir=destination_dir,
+            poll_seconds=args.drive_file_poll_seconds,
+            timeout_minutes=args.drive_file_timeout_minutes,
+            logger=logger,
+        )
+
+
+
+
+# Receives: Function inputs declared in the signature for run_exports.
+# Produces: Return value and side effects defined by run_exports.
+def run_exports(
+    args: argparse.Namespace,
+    aoi: object,
+    export_targets: List[str],
+    export_payload: Dict[str, Tuple[object, int, str]],
+    data_paths: Dict[str, Path],
+    run_id: str,
+    run_manifest: dict,
+    manifest_path: Path,
+    logger: logging.Logger,
+    repo_tag: str,
+    date_tag: str,
+) -> None:
+    # Orchestrate export task start, completion waiting, and optional download.
+    tasks, export_descriptions, export_object_prefixes = start_export_tasks(
+        args=args,
+        aoi=aoi,
+        export_targets=export_targets,
+        export_payload=export_payload,
+        repo_tag=repo_tag,
+        date_tag=date_tag,
+    )
+
+    run_manifest["export_task_descriptions"] = export_descriptions
+    if args.export_destination == "gcs":
+        run_manifest["export_object_prefixes"] = export_object_prefixes
+    run_manifest["export_task_ids"] = [task.id for task in tasks]
+    save_manifest(manifest_path, run_manifest)
+
+    for task in tasks:
+        logger.info("Started export task: %s", task.id)
+
+    if not (args.download_drive or args.download_gcs):
+        return
+
+    print_step("Export - Wait for task completion")
+    statuses = wait_for_export_tasks(tasks, args.task_poll_seconds, args.task_timeout_minutes, logger)
+    run_manifest["export_task_statuses"] = statuses
+    save_manifest(manifest_path, run_manifest)
+
+    failed = [status for status in statuses if str(status.get("state")) != "COMPLETED"]
+    if failed:
+        raise RuntimeError(f"Some export tasks did not complete successfully: {failed}")
+
+    inbox_run_dir = data_paths["inbox_root"] / run_id
+    downloaded = download_exports_by_destination(
+        args=args,
+        export_descriptions=export_descriptions,
+        export_object_prefixes=export_object_prefixes,
+        destination_dir=inbox_run_dir,
+        logger=logger,
+    )
+    run_manifest["downloaded_files"] = downloaded
+    run_manifest["downloaded_file_count"] = len(downloaded)
+    save_manifest(manifest_path, run_manifest)
+
+
+# Receives: Function inputs declared in the signature for parse_args.
+# Produces: Return value and side effects defined by parse_args.
 def parse_args(default_project_id: str) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run production workflow steps 1-6 for Castelló.")
+    parser = argparse.ArgumentParser(description="Run production workflow steps 1-6 for CastellÃ³.")
     parser.add_argument("--start-date", default="2025-06-01", help="Start date (YYYY-MM-DD)")
     parser.add_argument("--end-date", default="2025-09-30", help="End date (YYYY-MM-DD)")
     parser.add_argument("--ee-project-id", default=default_project_id, help="Google Cloud Project ID for Earth Engine")
@@ -267,7 +515,13 @@ def parse_args(default_project_id: str) -> argparse.Namespace:
         metavar=("MIN_LON", "MIN_LAT", "MAX_LON", "MAX_LAT"),
         help="AOI bounding box coordinates",
     )
-    parser.add_argument("--export", action="store_true", help="Export composite and derived layers to Google Drive")
+    parser.add_argument("--export", action="store_true", help="Export composite and derived layers to configured destination")
+    parser.add_argument(
+        "--export-destination",
+        choices=["drive", "gcs"],
+        default="gcs",
+        help="Export destination backend",
+    )
     parser.add_argument(
         "--export-targets",
         nargs="+",
@@ -285,9 +539,24 @@ def parse_args(default_project_id: str) -> argparse.Namespace:
         help="Wait for export tasks and download exported files from Google Drive into data/00_inbox/<run_id>",
     )
     parser.add_argument(
+        "--download-gcs",
+        action="store_true",
+        help="Wait for export tasks and download exported files from Google Cloud Storage into data/00_inbox/<run_id>",
+    )
+    parser.add_argument(
         "--drive-folder",
         default=DEFAULT_DRIVE_FOLDER,
         help="Google Drive folder that receives EE exports",
+    )
+    parser.add_argument(
+        "--gcs-bucket",
+        default=None,
+        help="Google Cloud Storage bucket that receives EE exports when --export-destination gcs",
+    )
+    parser.add_argument(
+        "--gcs-prefix",
+        default=DEFAULT_GCS_PREFIX,
+        help="Object prefix inside the GCS bucket for EE exports",
     )
     parser.add_argument(
         "--task-poll-seconds",
@@ -313,9 +582,23 @@ def parse_args(default_project_id: str) -> argparse.Namespace:
         default=20,
         help="Maximum time to wait for each export prefix to appear in Drive",
     )
+    parser.add_argument(
+        "--gcs-file-poll-seconds",
+        type=int,
+        default=15,
+        help="Polling interval in seconds while waiting for exported objects to appear in GCS",
+    )
+    parser.add_argument(
+        "--gcs-file-timeout-minutes",
+        type=int,
+        default=20,
+        help="Maximum time to wait for each export prefix to appear in GCS",
+    )
     return parser.parse_args()
 
 
+# Receives: Function inputs declared in the signature for _flatten_export_targets.
+# Produces: Return value and side effects defined by _flatten_export_targets.
 def _flatten_export_targets(raw_targets: Iterable[str] | None) -> List[str]:
     # Allow both comma-separated and space-separated target lists.
     if not raw_targets:
@@ -329,6 +612,8 @@ def _flatten_export_targets(raw_targets: Iterable[str] | None) -> List[str]:
     return flattened
 
 
+# Receives: Function inputs declared in the signature for resolve_export_targets.
+# Produces: Return value and side effects defined by resolve_export_targets.
 def resolve_export_targets(raw_targets: Iterable[str] | None) -> List[str]:
     # Validate aliases and preserve first occurrence order.
     flattened = _flatten_export_targets(raw_targets)
@@ -355,6 +640,8 @@ def resolve_export_targets(raw_targets: Iterable[str] | None) -> List[str]:
     return resolved
 
 
+# Receives: Function inputs declared in the signature for configure_logging.
+# Produces: Return value and side effects defined by configure_logging.
 def configure_logging(log_dir: Path, run_id: str) -> Path:
     # Write a timestamped run log locally so each execution is auditable.
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -378,6 +665,8 @@ def configure_logging(log_dir: Path, run_id: str) -> Path:
     return log_path
 
 
+# Receives: Function inputs declared in the signature for main.
+# Produces: Return value and side effects defined by main.
 def main() -> None:
     # Load default EE project ID from local environment.
     env_project_id = load_default_project_id()
@@ -394,6 +683,14 @@ def main() -> None:
         raise ValueError("Missing Earth Engine project ID. Set EE_PROJECT_ID in .env or pass --ee-project-id.")
     if args.download_drive and not args.export:
         raise ValueError("--download-drive requires --export so the run has known export targets.")
+    if args.download_gcs and not args.export:
+        raise ValueError("--download-gcs requires --export so the run has known export targets.")
+    if args.download_drive and args.export_destination != "drive":
+        raise ValueError("--download-drive requires --export-destination drive.")
+    if args.download_gcs and args.export_destination != "gcs":
+        raise ValueError("--download-gcs requires --export-destination gcs.")
+    if args.export and args.export_destination == "gcs" and not args.gcs_bucket:
+        raise ValueError("--gcs-bucket is required when --export-destination gcs.")
 
     repo_root = Path(__file__).resolve().parents[1]
     data_paths = ensure_data_structure(repo_root)
@@ -431,11 +728,15 @@ def main() -> None:
         "target_scale": args.target_scale,
         "bbox": list(config.bbox),
         "export": args.export,
+        "export_destination": args.export_destination if args.export else None,
         "export_targets": export_targets if args.export else [],
         "download_drive": args.download_drive,
-        "drive_folder": args.drive_folder if args.download_drive else None,
+        "download_gcs": args.download_gcs,
+        "drive_folder": args.drive_folder if (args.export and args.export_destination == "drive") else None,
+        "gcs_bucket": args.gcs_bucket if (args.export and args.export_destination == "gcs") else None,
+        "gcs_prefix": args.gcs_prefix if (args.export and args.export_destination == "gcs") else None,
         "log_path": str(log_path),
-        "inbox_run_dir": str((data_paths["inbox_root"] / run_id).resolve()) if args.download_drive else None,
+        "inbox_run_dir": str((data_paths["inbox_root"] / run_id).resolve()) if (args.download_drive or args.download_gcs) else None,
     }
     manifest_path = log_path.with_suffix(".json")
     save_manifest(manifest_path, run_manifest)
@@ -456,6 +757,7 @@ def main() -> None:
     logger.info("Local log file: %s", log_path)
     if args.export:
         logger.info("Export targets: %s", ", ".join(export_targets))
+        logger.info("Export destination: %s", args.export_destination)
 
     # Initialize EE session and build AOI geometry.
     print_step("Task 2/8 - Initialize Earth Engine and AOI")
@@ -565,44 +867,19 @@ def main() -> None:
             "heat_risk": (heat_risk, args.target_scale, "heat_risk"),
             "feature_stack": (feature_stack, args.target_scale, "feature_stack"),
         }
-
-        tasks = []
-        export_descriptions: List[str] = []
-        for target in export_targets:
-            image, scale, suffix = export_payload[target]
-            description = f"{repo_tag}_{suffix}_{date_tag}"
-            export_descriptions.append(description)
-            tasks.append(export_image_to_drive(image, aoi, description, scale=scale))
-
-        run_manifest["export_task_descriptions"] = export_descriptions
-        run_manifest["export_task_ids"] = [task.id for task in tasks]
-        save_manifest(manifest_path, run_manifest)
-        for task in tasks:
-            logger.info("Started export task: %s", task.id)
-
-        if args.download_drive:
-            print_step("Export - Wait for task completion")
-            statuses = wait_for_export_tasks(tasks, args.task_poll_seconds, args.task_timeout_minutes, logger)
-            run_manifest["export_task_statuses"] = statuses
-            save_manifest(manifest_path, run_manifest)
-
-            failed = [status for status in statuses if str(status.get("state")) != "COMPLETED"]
-            if failed:
-                raise RuntimeError(f"Some export tasks did not complete successfully: {failed}")
-
-            print_step("Export - Download from Google Drive")
-            inbox_run_dir = data_paths["inbox_root"] / run_id
-            downloaded = download_exported_files_from_drive(
-                drive_folder_name=args.drive_folder,
-                export_descriptions=export_descriptions,
-                destination_dir=inbox_run_dir,
-                poll_seconds=args.drive_file_poll_seconds,
-                timeout_minutes=args.drive_file_timeout_minutes,
-                logger=logger,
-            )
-            run_manifest["downloaded_files"] = downloaded
-            run_manifest["downloaded_file_count"] = len(downloaded)
-            save_manifest(manifest_path, run_manifest)
+        run_exports(
+            args=args,
+            aoi=aoi,
+            export_targets=export_targets,
+            export_payload=export_payload,
+            data_paths=data_paths,
+            run_id=run_id,
+            run_manifest=run_manifest,
+            manifest_path=manifest_path,
+            logger=logger,
+            repo_tag=repo_tag,
+            date_tag=date_tag,
+        )
 
 
 if __name__ == "__main__":

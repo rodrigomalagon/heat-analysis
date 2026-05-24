@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Connectivity and catalog availability validator for Earth Engine.
 
 This script intentionally checks only:
@@ -21,6 +21,8 @@ from workflow_core import (
 )
 
 
+# Receives: Function inputs declared in the signature for main.
+# Produces: Return value and side effects defined by main.
 def main() -> None:
     # Load default EE project ID from local environment.
     env_project_id = load_default_project_id()
