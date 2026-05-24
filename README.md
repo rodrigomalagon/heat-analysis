@@ -12,21 +12,33 @@ This repository implements a preprocessing pipeline that:
 
 See [SCIENTIFIC_WORKFLOW.md](SCIENTIFIC_WORKFLOW.md) for detailed methodology, scientific rationale, and data references.
 
-## Python Workflow
+## Sections
 
-### First-time setup
+- [Critical Setup](#critical-setup)
+- [Python Workflow](#python-workflow)
+- [GCS and Drive Exports](#gcs-and-drive-exports)
+- [Data Folder Structure](#data-folder-structure)
+- [GEE Sync Workflow](#gee-sync-workflow)
+
+## Critical Setup
+
+These steps are required for the repository to work end-to-end.
+
+### 1) Local project configuration
+
+Copy environment template:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Add this key to `.env`:
+Set required key in `.env`:
 
 ```powershell
 EE_PROJECT_ID=your-google-cloud-project-id
 ```
 
-Create/activate virtual environment and install dependencies:
+### 2) Python environment and dependencies
 
 ```powershell
 python -m venv .venv
@@ -34,27 +46,53 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-### Earth Engine authentication (one-time per environment)
+### 3) Earth Engine authentication
 
 ```powershell
 earthengine authenticate
 ```
 
-### Google Cloud SDK (required for ADC)
+### 4) Google Cloud SDK + ADC (required for Drive/GCS operations)
 
-`gcloud` is required for Drive download and GCS operations because this workflow uses Application Default Credentials (ADC).
-
-Install on Windows (recommended with winget):
+Install Google Cloud SDK on Windows:
 
 ```powershell
 winget install Google.CloudSDK
 ```
 
-Then close and reopen PowerShell, and verify:
+Close and reopen PowerShell, then verify:
 
 ```powershell
 gcloud --version
 ```
+
+Authenticate ADC:
+
+```powershell
+gcloud auth application-default login
+```
+
+Set quota project for ADC (recommended to avoid warning and quota ambiguity):
+
+```powershell
+gcloud config set project <your-project-id>
+gcloud auth application-default set-quota-project <your-project-id>
+```
+
+Verify active and quota project:
+
+```powershell
+gcloud config get-value project
+Get-Content "$env:APPDATA\gcloud\application_default_credentials.json" -Raw | ConvertFrom-Json | Select-Object quota_project_id
+```
+
+### 5) GCS project consistency note
+
+- Recommended: use the same project for Earth Engine and GCS bucket for operational simplicity.
+- Not required: bucket can be in another project if IAM is configured correctly.
+- If using different projects, keep `--ee-project-id` pointing to the Earth Engine project and grant cross-project IAM on the bucket.
+
+## Python Workflow
 
 ### Run with defaults (summer 2025)
 
@@ -74,107 +112,116 @@ python .\src\heat_workflow.py --start-date 2025-06-01 --end-date 2025-09-30 --se
 python .\src\heat_workflow.py --composite-method percentile --seasonal-percentile 60 --lst-min-c 8 --lst-max-c 55 --target-scale 30
 ```
 
-### Run and export outputs (default: Google Cloud Storage)
+### Run and export outputs (default destination: GCS)
 
 ```powershell
 python .\src\heat_workflow.py --export
 ```
 
-### Run and export outputs to Google Cloud Storage
+### Python CLI parameters
 
-Prerequisite: install Google Cloud SDK and run `gcloud auth application-default login` on local machine first to authenticate.
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `--start-date` | str | `2025-06-01` | Start date in `YYYY-MM-DD`. |
+| `--end-date` | str | `2025-09-30` | End date in `YYYY-MM-DD`. |
+| `--ee-project-id` | str | from `.env` (`EE_PROJECT_ID`) | Google Cloud project for Earth Engine initialization. |
+| `--sentinel-cloud-max` | int | `20` | Max `CLOUDY_PIXEL_PERCENTAGE` for Sentinel-2 pre-filter. |
+| `--landsat-cloud-max` | int | `20` | Max `CLOUD_COVER` for Landsat pre-filter. |
+| `--composite-method` | enum | `median` | Seasonal compositing method: `median` or `percentile`. |
+| `--seasonal-percentile` | int | `50` | Percentile used when `--composite-method percentile` (0-100). |
+| `--target-scale` | int | `30` | Target pixel size (meters) for harmonized feature stack. |
+| `--lst-min-c` | float | `5.0` | Lower plausible LST bound for outlier screening (C). |
+| `--lst-max-c` | float | `60.0` | Upper plausible LST bound for outlier screening (C). |
+| `--heat-risk-low-percentile` | int | `33` | Lower percentile break for heat-risk classes. |
+| `--heat-risk-high-percentile` | int | `66` | Upper percentile break for heat-risk classes. |
+| `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT` | float x4 | `-0.25 39.7 0.15 40.10` | AOI bounding box coordinates. |
+| `--export` | flag | `False` | Enable export of derived outputs. |
+| `--export-destination` | enum | `gcs` | Export backend: `drive` or `gcs`. |
+| `--export-targets TARGET [TARGET ...]` | list[str] | all supported targets | Export subset. Aliases: `s2|s2_composite`, `ndvi`, `ndbi`, `ndwi`, `lst|lst_c`, `stack|feature_stack`, `heat_risk`. |
+| `--download-drive` | flag | `False` | Wait for tasks and download matching exports from Drive. |
+| `--download-gcs` | flag | `False` | Wait for tasks and download matching exports from GCS. |
+| `--drive-folder` | str | `gee_exports` | Drive folder that receives Earth Engine exports. |
+| `--gcs-bucket` | str | `None` | GCS bucket for exports when destination is `gcs` (required for GCS export). |
+| `--gcs-prefix` | str | `gee_exports` | Object prefix inside GCS bucket for exports. |
+| `--task-poll-seconds` | int | `30` | Polling interval while waiting for Earth Engine task completion. |
+| `--task-timeout-minutes` | int | `180` | Timeout while waiting for Earth Engine task completion. |
+| `--drive-file-poll-seconds` | int | `15` | Polling interval while waiting for Drive files to appear. |
+| `--drive-file-timeout-minutes` | int | `20` | Timeout while waiting per Drive export prefix. |
+| `--gcs-file-poll-seconds` | int | `15` | Polling interval while waiting for GCS objects to appear. |
+| `--gcs-file-timeout-minutes` | int | `20` | Timeout while waiting per GCS export prefix. |
+
+Rules and interactions:
+- `--download-drive` requires `--export` and `--export-destination drive`.
+- `--download-gcs` requires `--export` and `--export-destination gcs`.
+- `--gcs-bucket` is required when exporting to GCS.
+- Passing `--export-targets` implies export mode, even if `--export` is omitted.
+
+### Python workflow notes
+
+- The script loads `EE_PROJECT_ID` from `.env` automatically.
+- You can override project at runtime with `--ee-project-id`.
+- You can switch seasonal reducer with `--composite-method` and `--seasonal-percentile`.
+- LST outlier bounds are configurable with `--lst-min-c` and `--lst-max-c`.
+- Feature stack grid is configurable with `--target-scale`.
+- Export tasks are asynchronous Earth Engine tasks and appear in EE Tasks panel.
+
+## GCS and Drive Exports
+
+### Export to Google Cloud Storage
 
 ```powershell
 python .\src\heat_workflow.py --export --export-destination gcs --gcs-bucket your-bucket-name
 ```
 
-### Run, wait for task completion, and download exported files from Drive
-
-```powershell
-python .\src\heat_workflow.py --export --download-drive
-```
-
-### Run, wait for task completion, and download exported files from GCS
-
-Prerequisite: install Google Cloud SDK and run `gcloud auth application-default login` on local machine first to authenticate.
+### Export and download from GCS
 
 ```powershell
 python .\src\heat_workflow.py --export --export-destination gcs --gcs-bucket your-bucket-name --download-gcs
 ```
 
+### Export and download from Drive
+
+```powershell
+python .\src\heat_workflow.py --export --download-drive
+```
+
 Downloaded files are saved under `data/00_inbox/<run_id>/`.
 
-### Run and export only selected outputs
+### Export only selected outputs
+
+Space-separated:
 
 ```powershell
-python .\src\heat_workflow.py --export-targets ndvi lst stack
+python .\src\heat_workflow.py --export --export-targets ndvi lst stack
 ```
 
-This can be combined with Drive or GCS download. For example, if only `stack` is exported,
-only the stack export files are downloaded:
-
-```powershell
-python .\src\heat_workflow.py --export --export-targets stack --download-drive
-```
-
-```powershell
-python .\src\heat_workflow.py --export --export-destination gcs --gcs-bucket your-bucket-name --export-targets stack --download-gcs
-```
-
-You can also pass comma-separated values, for example:
+Comma-separated:
 
 ```powershell
 python .\src\heat_workflow.py --export --export-targets ndvi,lst,feature_stack
 ```
 
-### Python workflow notes
-
-### Important authentication requirement
-
-- Local Google Application Default Credentials (ADC) are required to run this workflow when using Drive download or any GCS operation.
-- Google Cloud SDK is required because ADC login is performed with the `gcloud` CLI.
-- Authenticate once per machine/profile:
-- Credentials are saved on your local machine as ADC tokens and are used by the workflow to call Google APIs (Drive/GCS) on your behalf; do not share those credential files.
+With Drive download:
 
 ```powershell
-gcloud auth application-default login
+python .\src\heat_workflow.py --export --export-targets stack --download-drive
 ```
 
+With GCS download:
+
+```powershell
+python .\src\heat_workflow.py --export --export-destination gcs --gcs-bucket your-bucket-name --export-targets stack --download-gcs
+```
+
+### Export operational notes
+
+- Local ADC is required for Drive download and GCS operations.
 - If ADC is missing, the workflow stops with a credentials error.
-
-- The script loads `EE_PROJECT_ID` from `.env` automatically.
-- You can override the project at runtime with `--ee-project-id`.
-- You can switch seasonal reducer with `--composite-method` and `--seasonal-percentile`.
-- LST outlier bounds are configurable with `--lst-min-c` and `--lst-max-c`.
-- Feature stack grid is configurable with `--target-scale`.
-- Export tasks are asynchronous Earth Engine tasks and will appear in your EE Tasks panel.
-- With `--download-drive`, the script polls export task status, waits until tasks complete, then downloads matching files from the configured Drive folder (default `gee_exports`).
-- With `--download-gcs`, the script polls export task status, waits until tasks complete, then downloads matching objects from the configured GCS bucket/prefix.
-- Drive download uses Google Application Default Credentials (ADC). Configure once with:
-
-```powershell
-gcloud auth application-default login
-```
-
-- GCS export/download in this script also uses ADC.
+- `--download-drive` polls task status, waits for completion, then downloads matching files from configured Drive folder (default `gee_exports`).
+- `--download-gcs` polls task status, waits for completion, then downloads matching objects from configured GCS bucket/prefix.
 - Polling is configurable with `--task-poll-seconds` and `--task-timeout-minutes`.
-- Drive file appearance latency is handled by polling; tune with `--drive-file-poll-seconds` and `--drive-file-timeout-minutes`.
-- GCS object appearance latency is handled by polling; tune with `--gcs-file-poll-seconds` and `--gcs-file-timeout-minutes`.
-
-### GCP setup for GCS exports
-
-1. Enable billing for the Google Cloud project used by Earth Engine.
-2. Create a GCS bucket (uniform access recommended).
-3. Ensure your identity has Storage permissions on that bucket (for example, Storage Object Admin while setting up).
-4. For operational consistency, using the same project for Earth Engine and the GCS bucket is recommended, but it is not required.
-5. If you use different projects, keep `--ee-project-id` pointing to the Earth Engine project and grant cross-project IAM access to the bucket.
-4. Authenticate ADC locally:
-
-```powershell
-gcloud auth application-default login
-```
-
-6. Run the workflow with `--export-destination gcs --gcs-bucket <bucket>`.
+- Drive file appearance latency tuning: `--drive-file-poll-seconds`, `--drive-file-timeout-minutes`.
+- GCS object appearance latency tuning: `--gcs-file-poll-seconds`, `--gcs-file-timeout-minutes`.
 
 ## Data Folder Structure
 
@@ -183,10 +230,9 @@ gcloud auth application-default login
 - `data/02_ml_ready/`: final files used by the ML phase.
 - `data/qc/`: visual checks and QA artifacts.
 
-
 ## GEE Sync Workflow
 
-This repository keeps GEE scripts in the local folder `gee/` as regular files.
+This repository keeps GEE scripts in local folder `gee/` as regular files.
 
 Use the sync script to publish `gee/` content to the Earth Engine Git repo without turning `gee/` into a submodule.
 
@@ -198,18 +244,16 @@ Copy-Item .env.example .env
 
 Then edit `.env` with your local values.
 
+### Configure remote URL in `.env` (recommended)
+
+```powershell
+HEAT_GEE_REMOTE_URL=https://earthengine.googlesource.com/users/rodrigomalagon/heat-analysis
+```
+
 ### Dry run (preview only)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\sync-gee-to-earthengine.ps1 -Action push -DryRun
-```
-
-### Configure remote URL in `.env` (recommended)
-
-Add this key to `.env`:
-
-```powershell
-HEAT_GEE_REMOTE_URL=https://earthengine.googlesource.com/users/rodrigomalagon/heat-analysis
 ```
 
 ### Sync and push to Earth Engine
@@ -235,5 +279,5 @@ powershell -ExecutionPolicy Bypass -File .\scripts\sync-gee-to-earthengine.ps1 -
 - The script clones Earth Engine repo into a temporary folder under `%TEMP%`.
 - Local source of truth is `gee/` in this main repo.
 - The script loads `.env` automatically and reads `HEAT_GEE_REMOTE_URL` when `-RemoteUrl` is not passed.
-- Credentials are handled by Git Credential Manager / your configured Earth Engine auth.
+- Credentials are handled by Git Credential Manager or your configured Earth Engine auth.
 - Repository URLs are not secrets by themselves; tokens/passwords must never be stored in files.

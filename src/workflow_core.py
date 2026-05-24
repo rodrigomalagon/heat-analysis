@@ -280,16 +280,17 @@ def print_band_stats(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) 
 # Receives: Function inputs declared in the signature for print_valid_pixel_fraction.
 # Produces: Return value and side effects defined by print_valid_pixel_fraction.
 def print_valid_pixel_fraction(image: ee.Image, aoi: ee.Geometry, scale: int, label: str) -> None:
-    # Report non-null pixel fraction for quick data coverage sanity checks.
-    band_name = image.bandNames().getInfo()[0]
-    fraction_stats = image.mask().reduceRegion(
+    # Report fraction of pixels with any non-zero mask support.
+    # Use a binary mask to avoid under-reporting when masks become fractional after resampling.
+    valid_mask = image.mask().reduce(ee.Reducer.min()).gt(0).rename("valid")
+    fraction_stats = valid_mask.reduceRegion(
         reducer=ee.Reducer.mean(),
         geometry=aoi,
         scale=scale,
         bestEffort=True,
         maxPixels=1_000_000_000,
     ).getInfo() or {}
-    value = fraction_stats.get(band_name)
+    value = fraction_stats.get("valid")
     message = f"{label} valid pixel fraction: {value}"
     LOGGER.info(message)
 

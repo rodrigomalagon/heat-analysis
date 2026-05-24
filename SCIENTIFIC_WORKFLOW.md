@@ -106,20 +106,41 @@ This choice is consistent with the literature review for the project: published 
 
 ## CLI Parameters
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `--start-date` | 2025-06-01 | ISO date (YYYY-MM-DD) |
-| `--end-date` | 2025-09-30 | ISO date (YYYY-MM-DD) |
-| `--bbox` | -0.25 39.7 0.15 40.10 | West North East South (decimal degrees) |
-| `--sentinel-cloud-max` | 20 | Max cloud % for Sentinel-2 pre-filter |
-| `--landsat-cloud-max` | 20 | Max cloud % for Landsat pre-filter |
-| `--composite-method` | median | `median` or `percentile` |
-| `--seasonal-percentile` | 50 | Percentile (0–100) when method=percentile |
-| `--lst-min-c` | 8 | LST lower bound in Celsius |
-| `--lst-max-c` | 55 | LST upper bound in Celsius |
-| `--target-scale` | 30 | Output grid resolution in meters |
-| `--ee-project-id` | (from .env) | GCP project ID for Earth Engine |
-| `--export` | False | Export results to Google Drive |
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `--start-date` | str | `2025-06-01` | Start date in `YYYY-MM-DD`. |
+| `--end-date` | str | `2025-09-30` | End date in `YYYY-MM-DD`. |
+| `--ee-project-id` | str | from `.env` (`EE_PROJECT_ID`) | Google Cloud project for Earth Engine initialization. |
+| `--sentinel-cloud-max` | int | `20` | Max `CLOUDY_PIXEL_PERCENTAGE` for Sentinel-2 pre-filter. |
+| `--landsat-cloud-max` | int | `20` | Max `CLOUD_COVER` for Landsat pre-filter. |
+| `--composite-method` | enum | `median` | Seasonal compositing method: `median` or `percentile`. |
+| `--seasonal-percentile` | int | `50` | Percentile used when `--composite-method percentile` (0-100). |
+| `--target-scale` | int | `30` | Target pixel size (meters) for harmonized feature stack. |
+| `--lst-min-c` | float | `5.0` | Lower plausible LST bound for outlier screening (C). |
+| `--lst-max-c` | float | `60.0` | Upper plausible LST bound for outlier screening (C). |
+| `--heat-risk-low-percentile` | int | `33` | Lower percentile break for heat-risk classes. |
+| `--heat-risk-high-percentile` | int | `66` | Upper percentile break for heat-risk classes. |
+| `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT` | float x4 | `-0.25 39.7 0.15 40.10` | AOI bounding box coordinates. |
+| `--export` | flag | `False` | Enable export of derived outputs. |
+| `--export-destination` | enum | `gcs` | Export backend: `drive` or `gcs`. |
+| `--export-targets TARGET [TARGET ...]` | list[str] | all supported targets | Export subset. Aliases: `s2|s2_composite`, `ndvi`, `ndbi`, `ndwi`, `lst|lst_c`, `stack|feature_stack`, `heat_risk`. |
+| `--download-drive` | flag | `False` | Wait for tasks and download matching exports from Drive. |
+| `--download-gcs` | flag | `False` | Wait for tasks and download matching exports from GCS. |
+| `--drive-folder` | str | `gee_exports` | Drive folder that receives Earth Engine exports. |
+| `--gcs-bucket` | str | `None` | GCS bucket for exports when destination is `gcs` (required for GCS export). |
+| `--gcs-prefix` | str | `gee_exports` | Object prefix inside GCS bucket for exports. |
+| `--task-poll-seconds` | int | `30` | Polling interval while waiting for Earth Engine task completion. |
+| `--task-timeout-minutes` | int | `180` | Timeout while waiting for Earth Engine task completion. |
+| `--drive-file-poll-seconds` | int | `15` | Polling interval while waiting for Drive files to appear. |
+| `--drive-file-timeout-minutes` | int | `20` | Timeout while waiting per Drive export prefix. |
+| `--gcs-file-poll-seconds` | int | `15` | Polling interval while waiting for GCS objects to appear. |
+| `--gcs-file-timeout-minutes` | int | `20` | Timeout while waiting per GCS export prefix. |
+
+Notes:
+- `--download-drive` requires `--export` and `--export-destination drive`.
+- `--download-gcs` requires `--export` and `--export-destination gcs`.
+- `--gcs-bucket` is required when exporting to GCS.
+- Passing `--export-targets` implies export mode, even if `--export` is omitted.
 
 ---
 
