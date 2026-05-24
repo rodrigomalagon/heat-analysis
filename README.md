@@ -166,13 +166,15 @@ gcloud auth application-default login
 1. Enable billing for the Google Cloud project used by Earth Engine.
 2. Create a GCS bucket (uniform access recommended).
 3. Ensure your identity has Storage permissions on that bucket (for example, Storage Object Admin while setting up).
+4. For operational consistency, using the same project for Earth Engine and the GCS bucket is recommended, but it is not required.
+5. If you use different projects, keep `--ee-project-id` pointing to the Earth Engine project and grant cross-project IAM access to the bucket.
 4. Authenticate ADC locally:
 
 ```powershell
 gcloud auth application-default login
 ```
 
-5. Run the workflow with `--export-destination gcs --gcs-bucket <bucket>`.
+6. Run the workflow with `--export-destination gcs --gcs-bucket <bucket>`.
 
 ## Data Folder Structure
 

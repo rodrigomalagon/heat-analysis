@@ -145,7 +145,7 @@ def build_drive_service() -> object:
 
 # Receives: Function inputs declared in the signature for build_storage_client.
 # Produces: Return value and side effects defined by build_storage_client.
-def build_storage_client() -> object:
+def build_storage_client(project_id: str | None) -> object:
     # Use ADC so the script can access GCS without embedding secrets in the repo.
     try:
         credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/devstorage.read_only"])
@@ -154,7 +154,7 @@ def build_storage_client() -> object:
             "Google Cloud Storage credentials not found. Run 'gcloud auth application-default login' "
             "or configure GOOGLE_APPLICATION_CREDENTIALS for a service account with Storage read access."
         ) from exc
-    return storage.Client(credentials=credentials)
+    return storage.Client(project=project_id, credentials=credentials)
 
 
 # Receives: Function inputs declared in the signature for resolve_drive_folder_id.
@@ -290,6 +290,7 @@ def list_gcs_blobs_for_prefix(storage_client: object, bucket_name: str, object_p
 # Produces: Return value and side effects defined by download_exported_files_from_gcs.
 def download_exported_files_from_gcs(
     bucket_name: str,
+    project_id: str | None,
     export_object_prefixes: List[str],
     destination_dir: Path,
     poll_seconds: int,
@@ -297,7 +298,7 @@ def download_exported_files_from_gcs(
     logger: logging.Logger,
 ) -> List[dict]:
     # Download only files associated with the specific export prefixes from this run.
-    storage_client = build_storage_client()
+    storage_client = build_storage_client(project_id)
     downloaded: List[dict] = []
 
     for object_prefix in export_object_prefixes:
@@ -402,6 +403,7 @@ def download_exports_by_destination(
         print_step("Export - Download from Google Cloud Storage")
         return download_exported_files_from_gcs(
             bucket_name=args.gcs_bucket,
+            project_id=args.ee_project_id,
             export_object_prefixes=export_object_prefixes,
             destination_dir=destination_dir,
             poll_seconds=args.gcs_file_poll_seconds,
