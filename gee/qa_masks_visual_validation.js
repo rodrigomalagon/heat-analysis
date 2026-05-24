@@ -7,8 +7,26 @@ var aoi = ee.Geometry.Rectangle([-0.25, 39.7, 0.15, 40.10]);
 var start = '2025-06-01';
 var end = '2025-09-30';
 
+// AOI coastal-clipping controls for sea exclusion while keeping inland waters.
+var aoiClipMode = 'coastal_land'; // 'coastal_land' or 'none'
+var aoiCountryIso3 = 'ESP';
+
+// Receives: AOI geometry and ISO-3 country code.
+// Produces: AOI geometry clipped to country coastal land footprint.
+function buildCoastalLandAoi(aoiGeometry, countryIso3) {
+  var source = ee.FeatureCollection('USDOS/LSIB_SIMPLE/2017');
+  var byIso = source.filter(ee.Filter.eq('iso_alpha3', countryIso3));
+  var byBounds = source.filterBounds(aoiGeometry);
+  var selected = ee.FeatureCollection(ee.Algorithms.If(byIso.size().gt(0), byIso, byBounds));
+  var selectedGeometry = ee.Geometry(ee.Algorithms.If(selected.size().gt(0), selected.geometry(), aoiGeometry));
+  return aoiGeometry.intersection(selectedGeometry, ee.ErrorMargin(1));
+}
+
+var analysisAoi = (aoiClipMode === 'coastal_land') ? buildCoastalLandAoi(aoi, aoiCountryIso3) : aoi;
+
 Map.centerObject(aoi, 11);
 Map.addLayer(aoi, {color: 'red'}, 'AOI');
+Map.addLayer(analysisAoi, {color: 'yellow'}, 'AOI analysis (sea removed)', false);
 
 // ================================
 // 2. Sentinel-2 mask procedure
@@ -28,7 +46,7 @@ function maskSentinel2Sr(image) {
 }
 
 var s2Raw = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
-  .filterBounds(aoi)
+  .filterBounds(analysisAoi)
   .filterDate(start, end)
   .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 20));
 
@@ -37,8 +55,8 @@ var s2Masked = s2Raw.map(maskSentinel2Sr);
 print('Sentinel-2 raw count', s2Raw.size());
 print('Sentinel-2 masked count', s2Masked.size());
 
-var s2RawComposite = s2Raw.median().clip(aoi);
-var s2MaskedComposite = s2Masked.median().clip(aoi);
+var s2RawComposite = s2Raw.median().clip(analysisAoi);
+var s2MaskedComposite = s2Masked.median().clip(analysisAoi);
 
 Map.addLayer(
   s2RawComposite,
@@ -82,12 +100,12 @@ function maskLandsatL2(image) {
 }
 
 var l8 = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
-  .filterBounds(aoi)
+  .filterBounds(analysisAoi)
   .filterDate(start, end)
   .filter(ee.Filter.lt('CLOUD_COVER', 20));
 
 var l9 = ee.ImageCollection('LANDSAT/LC09/C02/T1_L2')
-  .filterBounds(aoi)
+  .filterBounds(analysisAoi)
   .filterDate(start, end)
   .filter(ee.Filter.lt('CLOUD_COVER', 20));
 
@@ -97,8 +115,8 @@ var lxMasked = lxRaw.map(maskLandsatL2);
 print('Landsat 8/9 raw count', lxRaw.size());
 print('Landsat 8/9 masked count', lxMasked.size());
 
-var lxRawComposite = lxRaw.median().clip(aoi);
-var lxMaskedComposite = lxMasked.median().clip(aoi);
+var lxRawComposite = lxRaw.median().clip(analysisAoi);
+var lxMaskedComposite = lxMasked.median().clip(analysisAoi);
 
 Map.addLayer(
   lxRawComposite,
@@ -121,7 +139,7 @@ Map.addLayer(lxFirst.select('QA_RADSAT'), {}, 'L8/L9 QA_RADSAT (first image)', f
 // ================================
 var s2ValidFrac = s2MaskedComposite.select('B4').mask().reduceRegion({
   reducer: ee.Reducer.mean(),
-  geometry: aoi,
+  geometry: analysisAoi,
   scale: 10,
   bestEffort: true,
   maxPixels: 1e9
@@ -130,7 +148,7 @@ print('S2 masked valid fraction (B4)', s2ValidFrac);
 
 var lxValidFrac = lxMaskedComposite.select('SR_B4').mask().reduceRegion({
   reducer: ee.Reducer.mean(),
-  geometry: aoi,
+  geometry: analysisAoi,
   scale: 30,
   bestEffort: true,
   maxPixels: 1e9

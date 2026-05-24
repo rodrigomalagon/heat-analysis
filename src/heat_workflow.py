@@ -30,6 +30,7 @@ from googleapiclient.http import MediaIoBaseDownload
 from workflow_core import (
     WorkflowConfig,
     build_aoi,
+    build_coastal_land_aoi,
     build_heat_risk_classes,
     build_feature_stack,
     build_seasonal_composite,
@@ -517,6 +518,17 @@ def parse_args(default_project_id: str) -> argparse.Namespace:
         metavar=("MIN_LON", "MIN_LAT", "MAX_LON", "MAX_LAT"),
         help="AOI bounding box coordinates",
     )
+    parser.add_argument(
+        "--aoi-clip-mode",
+        choices=["coastal_land", "none"],
+        default="coastal_land",
+        help="AOI geometry clip mode. 'coastal_land' removes sea by clipping bbox to country coastal land geometry",
+    )
+    parser.add_argument(
+        "--aoi-country-iso3",
+        default="ESP",
+        help="ISO-3 country code used when --aoi-clip-mode coastal_land (for example ESP)",
+    )
     parser.add_argument("--export", action="store_true", help="Export composite and derived layers to configured destination")
     parser.add_argument(
         "--export-destination",
@@ -676,6 +688,8 @@ def main() -> None:
 
     if args.composite_method == "percentile" and not (0 <= args.seasonal_percentile <= 100):
         raise ValueError("--seasonal-percentile must be between 0 and 100.")
+    if args.aoi_clip_mode == "coastal_land" and len(args.aoi_country_iso3.strip()) != 3:
+        raise ValueError("--aoi-country-iso3 must be a 3-letter ISO code (for example ESP).")
     if args.lst_min_c >= args.lst_max_c:
         raise ValueError("--lst-min-c must be lower than --lst-max-c.")
     if not (0 <= args.heat_risk_low_percentile < args.heat_risk_high_percentile <= 100):
@@ -729,6 +743,8 @@ def main() -> None:
         "heat_risk_high_percentile": args.heat_risk_high_percentile,
         "target_scale": args.target_scale,
         "bbox": list(config.bbox),
+        "aoi_clip_mode": args.aoi_clip_mode,
+        "aoi_country_iso3": args.aoi_country_iso3.upper(),
         "export": args.export,
         "export_destination": args.export_destination if args.export else None,
         "export_targets": export_targets if args.export else [],
@@ -756,6 +772,7 @@ def main() -> None:
         args.heat_risk_high_percentile,
     )
     logger.info("AOI bbox: %s", list(config.bbox))
+    logger.info("AOI clip mode: %s | country iso3: %s", args.aoi_clip_mode, args.aoi_country_iso3.upper())
     logger.info("Local log file: %s", log_path)
     if args.export:
         logger.info("Export targets: %s", ", ".join(export_targets))
@@ -765,18 +782,21 @@ def main() -> None:
     print_step("Task 2/8 - Initialize Earth Engine and AOI")
     init_ee(args.ee_project_id)
     aoi = build_aoi(config)
+    analysis_aoi = aoi
+    if args.aoi_clip_mode == "coastal_land":
+        analysis_aoi = build_coastal_land_aoi(aoi, country_iso3=args.aoi_country_iso3)
 
     # Retrieve imagery collections for optical and thermal streams.
     print_step("Task 3/8 - Retrieve Collections")
-    s2 = get_sentinel_collection(aoi, config)
-    lx = get_landsat_collection(aoi, config)
+    s2 = get_sentinel_collection(analysis_aoi, config)
+    lx = get_landsat_collection(analysis_aoi, config)
     print_collection_summary("Sentinel-2", s2)
     print_collection_summary("Landsat 8/9 L2", lx)
 
     # Build seasonal composites and derive explanatory layers.
     print_step("Task 4/8 - Build Seasonal Composites")
-    s2_composite = build_seasonal_composite(s2, aoi, args.composite_method, args.seasonal_percentile)
-    lx_composite = build_seasonal_composite(lx, aoi, args.composite_method, args.seasonal_percentile)
+    s2_composite = build_seasonal_composite(s2, analysis_aoi, args.composite_method, args.seasonal_percentile)
+    lx_composite = build_seasonal_composite(lx, analysis_aoi, args.composite_method, args.seasonal_percentile)
     s2_proj = s2_composite.select("B4").projection()
     s2_proj_info = s2_proj.getInfo() or {}
     logger.info(
@@ -797,7 +817,7 @@ def main() -> None:
     print_step("Task 5/8 - Derive Indices and LST")
     indices = compute_indices(s2_composite)
     lst_raw_c = compute_lst_celsius(lx_composite)
-    print_lst_outlier_fraction(lst_raw_c, aoi, scale=30, min_c=args.lst_min_c, max_c=args.lst_max_c)
+    print_lst_outlier_fraction(lst_raw_c, analysis_aoi, scale=30, min_c=args.lst_min_c, max_c=args.lst_max_c)
     lst_c = screen_lst_outliers(lst_raw_c, min_c=args.lst_min_c, max_c=args.lst_max_c)
 
     # Stack all Sentinel spectral bands, indices, and LST into a single multi-band image for modeling.
@@ -825,7 +845,7 @@ def main() -> None:
     print_step("Task 7/8 - Define Heat-Risk Classes")
     heat_risk, heat_risk_thresholds = build_heat_risk_classes(
         lst_c,
-        aoi,
+        analysis_aoi,
         target_scale=args.target_scale,
         low_percentile=args.heat_risk_low_percentile,
         high_percentile=args.heat_risk_high_percentile,
@@ -840,19 +860,19 @@ def main() -> None:
         args.heat_risk_high_percentile,
         heat_risk_thresholds["high_threshold_c"],
     )
-    print_class_distribution(heat_risk, aoi, scale=args.target_scale, label="HEAT_RISK")
+    print_class_distribution(heat_risk, analysis_aoi, scale=args.target_scale, label="HEAT_RISK")
 
     # Print key summary stats for validation before deeper analysis.
     print_step("Task 8/8 - Validation Statistics")
-    print_band_stats(indices["NDVI"], aoi, scale=10, label="NDVI")
-    print_band_stats(indices["NDBI"], aoi, scale=20, label="NDBI")
-    print_band_stats(indices["NDWI"], aoi, scale=10, label="NDWI")
-    print_band_stats(lst_c, aoi, scale=30, label="LST_C")
-    print_valid_pixel_fraction(indices["NDVI"], aoi, scale=10, label="NDVI")
-    print_valid_pixel_fraction(indices["NDBI"], aoi, scale=20, label="NDBI")
-    print_valid_pixel_fraction(indices["NDWI"], aoi, scale=10, label="NDWI")
-    print_valid_pixel_fraction(lst_c, aoi, scale=30, label="LST_C")
-    print_valid_pixel_fraction(feature_stack.select("NDVI"), aoi, scale=args.target_scale, label="FEATURE_STACK")
+    print_band_stats(indices["NDVI"], analysis_aoi, scale=10, label="NDVI")
+    print_band_stats(indices["NDBI"], analysis_aoi, scale=20, label="NDBI")
+    print_band_stats(indices["NDWI"], analysis_aoi, scale=10, label="NDWI")
+    print_band_stats(lst_c, analysis_aoi, scale=30, label="LST_C")
+    print_valid_pixel_fraction(indices["NDVI"], analysis_aoi, scale=10, label="NDVI")
+    print_valid_pixel_fraction(indices["NDBI"], analysis_aoi, scale=20, label="NDBI")
+    print_valid_pixel_fraction(indices["NDWI"], analysis_aoi, scale=10, label="NDWI")
+    print_valid_pixel_fraction(lst_c, analysis_aoi, scale=30, label="LST_C")
+    print_valid_pixel_fraction(feature_stack.select("NDVI"), analysis_aoi, scale=args.target_scale, label="FEATURE_STACK")
 
     # Use optional argument --export to control whether to start export tasks, and --export-targets to specify which outputs to export.
     if args.export:
@@ -871,7 +891,7 @@ def main() -> None:
         }
         run_exports(
             args=args,
-            aoi=aoi,
+            aoi=analysis_aoi,
             export_targets=export_targets,
             export_payload=export_payload,
             data_paths=data_paths,

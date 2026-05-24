@@ -8,29 +8,31 @@ The heat analysis workflow follows these steps:
 
 1. **Define AOI and summer date window** — Set geographic bounds and temporal window for analysis.
 
-2. **Retrieve satellite collections** — Obtain Sentinel-2 SR and Landsat 8/9 L2 imagery for the AOI and date range.
+2. **Apply optional AOI coastal clipping** — By default, remove sea by clipping AOI bbox to country coastal land geometry while keeping inland waters.
 
-3. **Apply per-pixel QA masking** — Before compositing, mask contaminated pixels per dataset:
+3. **Retrieve satellite collections** — Obtain Sentinel-2 SR and Landsat 8/9 L2 imagery for the AOI and date range.
+
+4. **Apply per-pixel QA masking** — Before compositing, mask contaminated pixels per dataset:
    - **Sentinel-2:** Scene Classification Layer (SCL) masking removes cloud, shadow, cirrus, snow/ice, and invalid pixels.
    - **Landsat L2:** QA_PIXEL bitwise checks plus QA_RADSAT saturation flag remove fill, clouds, cirrus, shadows, and snow.
 
-4. **Build seasonal composites** — Reduce time-series collections to single images:
+5. **Build seasonal composites** — Reduce time-series collections to single images:
    - Default: `median` reduction (standard outlier suppression).
    - Alternative: `percentile` reduction (configurable, e.g., 60th percentile for haze robustness).
 
-5. **Derive spectral indices and LST** — Calculate from composites:
+6. **Derive spectral indices and LST** — Calculate from composites:
    - **From Sentinel-2:** NDVI, NDBI, NDWI using surface reflectance bands.
    - **From Landsat:** LST in Celsius using ST_B10 thermal band with USGS scaling formula.
 
-6. **Screen LST outliers** — Mask unphysical LST values outside configurable Celsius bounds.
+7. **Screen LST outliers** — Mask unphysical LST values outside configurable Celsius bounds.
 
-7. **Harmonize predictors** — Resample all index and thermal bands to a common grid (default 30 m) and resolution with bilinear interpolation.
+8. **Harmonize predictors** — Resample all index and thermal bands to a common grid (default 30 m) and resolution with bilinear interpolation.
 
-8. **Build feature stack** — Combine all predictors into a single multiband image with a shared valid-pixel mask.
+9. **Build feature stack** — Combine all predictors into a single multiband image with a shared valid-pixel mask.
 
-9. **Define baseline heat-risk classes** — Build a low / medium / high label layer from AOI-specific LST quantiles (default tertiles at the 33rd and 66th percentiles).
+10. **Define baseline heat-risk classes** — Build a low / medium / high label layer from AOI-specific LST quantiles (default tertiles at the 33rd and 66th percentiles).
 
-10. **Run sanity checks** — Report before export:
+11. **Run sanity checks** — Report before export:
    - Band statistics (min, max, mean).
    - Valid-pixel fraction per layer.
    - LST outlier fraction before screening.
@@ -121,6 +123,8 @@ This choice is consistent with the literature review for the project: published 
 | `--heat-risk-low-percentile` | int | `33` | Lower percentile break for heat-risk classes. |
 | `--heat-risk-high-percentile` | int | `66` | Upper percentile break for heat-risk classes. |
 | `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT` | float x4 | `-0.25 39.7 0.15 40.10` | AOI bounding box coordinates. |
+| `--aoi-clip-mode` | enum | `coastal_land` | AOI clip mode: `coastal_land` removes sea by clipping bbox to coastal land geometry, `none` keeps full bbox. |
+| `--aoi-country-iso3` | str | `ESP` | ISO-3 country code used by `--aoi-clip-mode coastal_land` (for example `ESP`). |
 | `--export` | flag | `False` | Enable export of derived outputs. |
 | `--export-destination` | enum | `gcs` | Export backend: `drive` or `gcs`. |
 | `--export-targets TARGET [TARGET ...]` | list[str] | all supported targets | Export subset. Aliases: `s2|s2_composite`, `ndvi`, `ndbi`, `ndwi`, `lst|lst_c`, `stack|feature_stack`, `heat_risk`. |
@@ -140,6 +144,7 @@ Notes:
 - `--download-drive` requires `--export` and `--export-destination drive`.
 - `--download-gcs` requires `--export` and `--export-destination gcs`.
 - `--gcs-bucket` is required when exporting to GCS.
+- Default `--aoi-clip-mode coastal_land` is recommended for coastal AOIs to avoid sea influence on LST thresholds and stats while keeping inland waters.
 - Passing `--export-targets` implies export mode, even if `--export` is omitted.
 
 ---

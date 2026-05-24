@@ -53,6 +53,29 @@ def build_aoi(config: WorkflowConfig) -> ee.Geometry:
     return ee.Geometry.Rectangle(list(config.bbox))
 
 
+# Receives: Function inputs declared in the signature for build_coastal_land_aoi.
+# Produces: Return value and side effects defined by build_coastal_land_aoi.
+def build_coastal_land_aoi(aoi: ee.Geometry, country_iso3: str = "ESP") -> ee.Geometry:
+    # Clip AOI to coastal land geometry so sea is excluded while inland waters remain.
+    # Prefer ISO lookup when possible, but safely fall back to countries that intersect AOI.
+    source = ee.FeatureCollection("USDOS/LSIB_SIMPLE/2017")
+    by_iso = source.filter(ee.Filter.eq("iso_alpha3", country_iso3.upper()))
+    by_bounds = source.filterBounds(aoi)
+
+    by_iso_count = int(by_iso.size().getInfo() or 0)
+    by_bounds_count = int(by_bounds.size().getInfo() or 0)
+
+    if by_iso_count > 0:
+        land_geometry = by_iso.geometry()
+    elif by_bounds_count > 0:
+        land_geometry = by_bounds.geometry()
+    else:
+        # Last-resort fallback keeps workflow running if source lookup fails.
+        return aoi
+
+    return aoi.intersection(land_geometry, ee.ErrorMargin(1))
+
+
 # Receives: Function inputs declared in the signature for get_sentinel_collection.
 # Produces: Return value and side effects defined by get_sentinel_collection.
 def get_sentinel_collection(aoi: ee.Geometry, config: WorkflowConfig) -> ee.ImageCollection:

@@ -135,6 +135,8 @@ python .\src\heat_workflow.py --export
 | `--heat-risk-low-percentile` | int | `33` | Lower percentile break for heat-risk classes. |
 | `--heat-risk-high-percentile` | int | `66` | Upper percentile break for heat-risk classes. |
 | `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT` | float x4 | `-0.25 39.7 0.15 40.10` | AOI bounding box coordinates. |
+| `--aoi-clip-mode` | enum | `coastal_land` | AOI clip mode: `coastal_land` removes sea by clipping bbox to coastal land geometry, `none` keeps full bbox. |
+| `--aoi-country-iso3` | str | `ESP` | ISO-3 country code used by `--aoi-clip-mode coastal_land` (for example `ESP`). |
 | `--export` | flag | `False` | Enable export of derived outputs. |
 | `--export-destination` | enum | `gcs` | Export backend: `drive` or `gcs`. |
 | `--export-targets TARGET [TARGET ...]` | list[str] | all supported targets | Export subset. Aliases: `s2|s2_composite`, `ndvi`, `ndbi`, `ndwi`, `lst|lst_c`, `stack|feature_stack`, `heat_risk`. |
@@ -154,6 +156,7 @@ Rules and interactions:
 - `--download-drive` requires `--export` and `--export-destination drive`.
 - `--download-gcs` requires `--export` and `--export-destination gcs`.
 - `--gcs-bucket` is required when exporting to GCS.
+- Default `--aoi-clip-mode coastal_land` is recommended for coastal AOIs to avoid sea influence on LST thresholds and stats while keeping inland waters.
 - Passing `--export-targets` implies export mode, even if `--export` is omitted.
 
 ### Python workflow notes
@@ -161,6 +164,7 @@ Rules and interactions:
 - The script loads `EE_PROJECT_ID` from `.env` automatically.
 - You can override project at runtime with `--ee-project-id`.
 - You can switch seasonal reducer with `--composite-method` and `--seasonal-percentile`.
+- You can switch AOI clipping with `--aoi-clip-mode` (`coastal_land` or `none`) and set country context with `--aoi-country-iso3`.
 - LST outlier bounds are configurable with `--lst-min-c` and `--lst-max-c`.
 - Feature stack grid is configurable with `--target-scale`.
 - Export tasks are asynchronous Earth Engine tasks and appear in EE Tasks panel.
