@@ -27,11 +27,24 @@ logs
 
 # Data
 data/00_inbox/**
+data/01_preprocessed/**
 data/01_preprocessed_gee/**
 data/02_ml_ready/**
 data/qc/**
 !data/README.md
 !data/00_inbox/.gitkeep
+!data/01_preprocessed/.gitkeep
 !data/01_preprocessed_gee/.gitkeep
-!data/02_ml_ready/.gitkeep
+
 !data/qc/.gitkeep
+
+
+# Artifacts
+artifacts/ml/**
+!artifacts/ml/
+!artifacts/ml/.gitkeep
+!artifacts/ml/README.md
+
+
+# Visuals
+qgis
