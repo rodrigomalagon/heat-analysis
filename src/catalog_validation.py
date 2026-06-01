@@ -10,7 +10,7 @@ This script intentionally checks only:
 from __future__ import annotations
 
 import argparse
-from workflow_core import (
+from data_preparation_core import (
     WorkflowConfig,
     build_aoi,
     get_landsat_collection,

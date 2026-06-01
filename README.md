@@ -16,6 +16,7 @@ See [SCIENTIFIC_WORKFLOW.md](SCIENTIFIC_WORKFLOW.md) for detailed methodology, s
 
 - [Critical Setup](#critical-setup)
 - [Python Workflow](#python-workflow)
+- [ML Workflow](#ml-workflow)
 - [GCS and Drive Exports](#gcs-and-drive-exports)
 - [Data Folder Structure](#data-folder-structure)
 - [GEE Sync Workflow](#gee-sync-workflow)
@@ -168,6 +169,92 @@ Rules and interactions:
 - LST outlier bounds are configurable with `--lst-min-c` and `--lst-max-c`.
 - Feature stack grid is configurable with `--target-scale`.
 - Export tasks are asynchronous Earth Engine tasks and appear in EE Tasks panel.
+
+## ML Workflow
+
+`src/heat_workflow.py` is dedicated to data generation/export/download.
+`src/ml_preprocess.py` transforms preprocessed rasters into ML-ready inputs.
+`src/train_model.py` is dedicated to local model training from already downloaded rasters.
+`src/spatial_cv.py` provides spatial cross-validation utilities for robust model evaluation.
+
+### Prepare ML-ready data from preprocessed data
+
+```powershell
+python .\src\ml_preprocess.py
+```
+
+### Prepare a specific run with optional scaling
+
+```powershell
+python .\src\ml_preprocess.py --run-id 20260524T154819Z --scale-method zscore
+```
+
+This step reads from `data/01_preprocessed` (or legacy `data/01_preprocessed_gee`) and writes to `data/02_ml_ready/<run_id>/`.
+
+### Train from latest downloaded run (default: spatial cross-validation)
+
+```powershell
+python .\src\train_model.py
+```
+
+By default, this runs spatial cross-validation and writes `spatial_cv_metrics.json` to `artifacts/ml/<run_id>/<timestamp>/`.
+
+### Train from a specific run id
+
+```powershell
+python .\src\train_model.py --run-id 20260524T122424Z
+```
+
+### Force holdout validation (optional)
+
+```powershell
+python .\src\train_model.py --validation-mode holdout
+```
+
+Use this only when you explicitly need the classic train/test split metrics.
+
+See `src/spatial_cv.py` for implementation details.
+
+### Main ML CLI parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `--input-root` | `data/02_ml_ready` | Root folder with run-id subfolders. |
+| `--run-id` | latest run folder | Specific run id to train from. |
+| `--feature-pattern` | `*feature_stack*.tif` | Pattern to find predictor raster. |
+| `--label-pattern` | `*heat_risk*.tif` | Pattern to find class-label raster. |
+| `--sample-size` | `300000` | Maximum valid pixels used for train/test. |
+| `--test-size` | `0.2` | Test fraction for evaluation split (used only in holdout mode). |
+| `--random-state` | `42` | Seed for reproducibility. |
+| `--n-estimators` | `300` | RandomForest number of trees. |
+| `--max-depth` | `20` | RandomForest max tree depth. |
+| `--output-dir` | `artifacts/ml` | Output root for model and metrics artifacts. |
+| `--validation-mode` | `spatial_cv` | Validation strategy: `spatial_cv` (default) or `holdout`. |
+| `--cv-folds` | 5 | Number of folds for spatial cross-validation. |
+
+Artifacts are written under `artifacts/ml/<run_id>/<timestamp>/`.
+
+In default `spatial_cv` mode:
+- `spatial_cv_metrics.json`
+
+In `holdout` mode:
+- `random_forest.joblib`
+- `metrics.json`
+- `feature_importance.csv`
+
+Feature exclusion to prevent leakage (for example removing `LST_C`) is configured in `src/ml_preprocess.py` via `--exclude-features`.
+
+### ML-ready preparation CLI parameters
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `--input-root` | `data/01_preprocessed` | Root folder with preprocessed run-id subfolders. |
+| `--run-id` | latest run folder | Specific run id to prepare. |
+| `--feature-pattern` | `*feature_stack*.tif` | Pattern to find predictor raster. |
+| `--label-pattern` | `*heat_risk*.tif` | Pattern to find class-label raster. |
+| `--exclude-features` | `LST_C` | Comma-separated predictors to remove before ML output. |
+| `--scale-method` | `none` | Optional per-band scaling (`none`, `zscore`, `minmax`). |
+| `--output-root` | `data/02_ml_ready` | Output root for ML-ready run folders. |
 
 ## GCS and Drive Exports
 

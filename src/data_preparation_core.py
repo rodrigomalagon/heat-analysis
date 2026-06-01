@@ -3,12 +3,22 @@
 
 from __future__ import annotations
 
+import argparse
+import io
+import json
 import logging
 import os
+import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, Tuple
 
 import ee
+import google.auth
+from google.auth.exceptions import DefaultCredentialsError
+from google.cloud import storage
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload
 from dotenv import load_dotenv
 
 
@@ -219,16 +229,21 @@ def build_feature_stack(
     indices: Dict[str, ee.Image],
     lst_c: ee.Image,
     target_scale: int = 30,
+    aoi: ee.Geometry = None,
 ) -> ee.Image:
     # Harmonize predictors to one grid before stacking for modeling.
     target_proj = lst_c.projection().atScale(target_scale)
+    # Apply optional AOI clipping per layer before concatenation to keep footprints consistent.
+    clip_if_needed = (lambda image: image.clip(aoi)) if aoi is not None else (lambda image: image)
     # Include all Sentinel spectral bands (B*) as model predictors.
-    sentinel_bands = s2_composite.select("B.*").resample("bilinear").reproject(target_proj).toFloat()
+    sentinel_bands = clip_if_needed(
+        s2_composite.select("B.*").reproject(target_proj).toFloat()
+    )
     # Force a shared numeric dtype to prevent mixed Float32/Float64 export failures.
-    ndvi = indices["NDVI"].resample("bilinear").reproject(target_proj).toFloat()
-    ndbi = indices["NDBI"].resample("bilinear").reproject(target_proj).toFloat()
-    ndwi = indices["NDWI"].resample("bilinear").reproject(target_proj).toFloat()
-    lst = lst_c.resample("bilinear").reproject(target_proj).toFloat()
+    ndvi = clip_if_needed(indices["NDVI"].reproject(target_proj).toFloat())
+    ndbi = clip_if_needed(indices["NDBI"].reproject(target_proj).toFloat())
+    ndwi = clip_if_needed(indices["NDWI"].reproject(target_proj).toFloat())
+    lst = clip_if_needed(lst_c.reproject(target_proj).toFloat())
     stack = ee.Image.cat([sentinel_bands, ndvi, ndbi, ndwi, lst]).toFloat()
     # Force common valid-pixel support across all predictor bands.
     common_mask = stack.mask().reduce(ee.Reducer.min())
@@ -246,9 +261,10 @@ def build_heat_risk_classes(
 ) -> Tuple[ee.Image, Dict[str, float]]:
     # Build a simple, reproducible heat-risk target from the seasonal LST distribution.
     # The class breaks are AOI-specific quantiles so the baseline stays balanced across runs.
-    target_proj = lst_c.projection().atScale(target_scale)
-    lst_target = lst_c.resample("bilinear").reproject(target_proj).toFloat()
+    # Preserve native LST grid here; reduceRegion/export scale controls downstream resolution.
+    lst_target = lst_c.toFloat()
 
+    # Compute AOI-local percentile thresholds that define low/medium/high heat classes.
     thresholds = lst_target.reduceRegion(
         reducer=ee.Reducer.percentile([low_percentile, high_percentile]),
         geometry=aoi,
@@ -259,12 +275,24 @@ def build_heat_risk_classes(
 
     low_key = f"LST_C_p{low_percentile}"
     high_key = f"LST_C_p{high_percentile}"
-    low_threshold = float(thresholds.get(low_key, 0.0) or 0.0)
-    high_threshold = float(thresholds.get(high_key, 0.0) or 0.0)
+    
+    # Fail fast when EE cannot derive percentiles (for example, no valid pixels).
+    if low_key not in thresholds or high_key not in thresholds:
+        raise RuntimeError(
+            "Heat-risk percentile thresholds could not be computed from LST for the current AOI/date range. "
+            f"Missing keys: expected '{low_key}' and '{high_key}', got {list(thresholds.keys())}."
+        )
+    low_threshold = float(thresholds[low_key])
+    high_threshold = float(thresholds[high_key])
 
+    # Keep only pixels with valid LST support to prevent bbox-wide visual artifacts.
+    valid_mask = lst_target.mask().reduce(ee.Reducer.min()).gt(0)
+    # Default class is medium risk (2), then overwrite low/high tails by threshold.
     heat_risk = lst_target.multiply(0).add(2).rename("HEAT_RISK").toInt16()
     heat_risk = heat_risk.where(lst_target.lte(low_threshold), 1)
     heat_risk = heat_risk.where(lst_target.gt(high_threshold), 3)
+    # Enforce both valid-data mask and AOI geometry on the final categorical raster.
+    heat_risk = heat_risk.updateMask(valid_mask).clip(aoi)
 
     return heat_risk, {
         "low_percentile": float(low_percentile),
@@ -409,6 +437,352 @@ def export_image_to_cloud_storage(
     )
     task.start()
     return task
+
+
+# Receives: Function inputs declared in the signature for save_manifest.
+# Produces: Return value and side effects defined by save_manifest.
+def save_manifest(manifest_path: Path, run_manifest: dict) -> None:
+    # Keep manifest writes centralized to avoid divergence during long runs.
+    manifest_path.write_text(json.dumps(run_manifest, indent=2), encoding="utf-8")
+
+
+# Receives: Function inputs declared in the signature for ensure_data_structure.
+# Produces: Return value and side effects defined by ensure_data_structure.
+def ensure_data_structure(repo_root: Path) -> Dict[str, Path]:
+    # Create a consistent local data layout for inspection and downstream ML.
+    data_root = repo_root / "data"
+    structure = {
+        "data_root": data_root,
+        "inbox_root": data_root / "00_inbox",
+        "preprocessed_root": data_root / "01_preprocessed_gee",
+        "ml_ready_root": data_root / "02_ml_ready",
+        "qc_root": data_root / "qc",
+    }
+    for path in structure.values():
+        path.mkdir(parents=True, exist_ok=True)
+    return structure
+
+
+# Receives: Function inputs declared in the signature for wait_for_export_tasks.
+# Produces: Return value and side effects defined by wait_for_export_tasks.
+def wait_for_export_tasks(tasks: list[object], poll_seconds: int, timeout_minutes: int, logger: logging.Logger) -> list[dict]:
+    # Poll Earth Engine export tasks until all finish or timeout is reached.
+    start = time.monotonic()
+    timeout_seconds = timeout_minutes * 60
+
+    while True:
+        statuses: list[dict] = []
+        state_counts: Dict[str, int] = {}
+        for task in tasks:
+            status = task.status() or {}
+            statuses.append(status)
+            state = str(status.get("state", "UNKNOWN"))
+            state_counts[state] = state_counts.get(state, 0) + 1
+
+        logger.info("Export task states: %s", state_counts)
+        if all(str(status.get("state", "UNKNOWN")) in {"COMPLETED", "FAILED", "CANCELLED"} for status in statuses):
+            return statuses
+
+        elapsed = time.monotonic() - start
+        if elapsed > timeout_seconds:
+            raise TimeoutError(
+                f"Timed out after {timeout_minutes} minutes while waiting for Earth Engine export tasks."
+            )
+
+        time.sleep(max(5, poll_seconds))
+
+
+# Receives: Function inputs declared in the signature for build_drive_service.
+# Produces: Return value and side effects defined by build_drive_service.
+def build_drive_service() -> object:
+    # Use ADC so the script can access Drive without embedding secrets in the repo.
+    try:
+        credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/drive.readonly"])
+    except DefaultCredentialsError as exc:
+        raise RuntimeError(
+            "Google Drive credentials not found. Run 'gcloud auth application-default login' "
+            "or configure GOOGLE_APPLICATION_CREDENTIALS for a service account with Drive read access."
+        ) from exc
+    return build("drive", "v3", credentials=credentials, cache_discovery=False)
+
+
+# Receives: Function inputs declared in the signature for build_storage_client.
+# Produces: Return value and side effects defined by build_storage_client.
+def build_storage_client(project_id: str | None) -> object:
+    # Use ADC so the script can access GCS without embedding secrets in the repo.
+    try:
+        credentials, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/devstorage.read_only"])
+    except DefaultCredentialsError as exc:
+        raise RuntimeError(
+            "Google Cloud Storage credentials not found. Run 'gcloud auth application-default login' "
+            "or configure GOOGLE_APPLICATION_CREDENTIALS for a service account with Storage read access."
+        ) from exc
+    return storage.Client(project=project_id, credentials=credentials)
+
+
+# Receives: Function inputs declared in the signature for resolve_drive_folder_id.
+# Produces: Return value and side effects defined by resolve_drive_folder_id.
+def resolve_drive_folder_id(drive_service: object, folder_name: str) -> str:
+    # Pick the most recently modified folder with the configured name.
+    response = drive_service.files().list(
+        q=(
+            "mimeType='application/vnd.google-apps.folder' "
+            f"and trashed=false and name='{folder_name}'"
+        ),
+        fields="files(id,name,modifiedTime)",
+        orderBy="modifiedTime desc",
+        pageSize=20,
+    ).execute()
+    folders = response.get("files", [])
+    if not folders:
+        raise RuntimeError(f"Drive folder '{folder_name}' was not found.")
+    return str(folders[0]["id"])
+
+
+# Receives: Function inputs declared in the signature for list_drive_files_for_prefix.
+# Produces: Return value and side effects defined by list_drive_files_for_prefix.
+def list_drive_files_for_prefix(drive_service: object, folder_id: str, file_prefix: str) -> list[dict]:
+    # Collect all tiles/files emitted for one export prefix.
+    query = f"'{folder_id}' in parents and trashed=false and name contains '{file_prefix}'"
+    page_token = None
+    files: list[dict] = []
+    while True:
+        response = drive_service.files().list(
+            q=query,
+            fields="nextPageToken,files(id,name,size,md5Checksum,modifiedTime,mimeType)",
+            pageSize=1000,
+            orderBy="name asc",
+            pageToken=page_token,
+        ).execute()
+        files.extend(response.get("files", []))
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            break
+    return [item for item in files if item.get("mimeType") != "application/vnd.google-apps.folder"]
+
+
+# Receives: Function inputs declared in the signature for download_drive_file.
+# Produces: Return value and side effects defined by download_drive_file.
+def download_drive_file(drive_service: object, file_id: str, destination: Path) -> None:
+    # Stream file bytes to disk to support large GeoTIFF exports.
+    request = drive_service.files().get_media(fileId=file_id)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with destination.open("wb") as handle:
+        downloader = MediaIoBaseDownload(handle, request)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+
+
+# Receives: Function inputs declared in the signature for download_exported_files_from_drive.
+# Produces: Return value and side effects defined by download_exported_files_from_drive.
+def download_exported_files_from_drive(
+    drive_folder_name: str,
+    export_descriptions: list[str],
+    destination_dir: Path,
+    poll_seconds: int,
+    timeout_minutes: int,
+    logger: logging.Logger,
+) -> list[dict]:
+    # Download only files associated with the specific export prefixes from this run.
+    drive_service = build_drive_service()
+    folder_id = resolve_drive_folder_id(drive_service, drive_folder_name)
+    logger.info("Resolved Drive folder '%s' to id %s", drive_folder_name, folder_id)
+
+    downloaded: list[dict] = []
+    for description in export_descriptions:
+        # EE task completion can precede Drive file visibility by a short delay.
+        start = time.monotonic()
+        timeout_seconds = timeout_minutes * 60
+        matched_files: list[dict] = []
+        while True:
+            matched_files = list_drive_files_for_prefix(drive_service, folder_id, description)
+            if matched_files:
+                break
+            elapsed = time.monotonic() - start
+            if elapsed > timeout_seconds:
+                raise TimeoutError(
+                    f"Drive files for export prefix '{description}' did not appear within {timeout_minutes} minutes."
+                )
+            logger.info(
+                "Waiting for Drive files for prefix '%s' (elapsed %.0fs)",
+                description,
+                elapsed,
+            )
+            time.sleep(max(5, poll_seconds))
+
+        for item in matched_files:
+            filename = str(item.get("name", "unnamed_file"))
+            destination = destination_dir / filename
+            download_drive_file(drive_service, str(item["id"]), destination)
+            downloaded.append(
+                {
+                    "export_prefix": description,
+                    "file_id": item.get("id"),
+                    "name": filename,
+                    "size": item.get("size"),
+                    "md5": item.get("md5Checksum"),
+                    "modified_time": item.get("modifiedTime"),
+                    "local_path": str(destination),
+                }
+            )
+            logger.info("Downloaded Drive file: %s", destination)
+
+    return downloaded
+
+
+# Receives: Function inputs declared in the signature for build_gcs_object_prefix.
+# Produces: Return value and side effects defined by build_gcs_object_prefix.
+def build_gcs_object_prefix(base_prefix: str, description: str) -> str:
+    # Keep object prefixes normalized to avoid accidental double-slashes.
+    normalized = base_prefix.strip("/")
+    if not normalized:
+        return description
+    return f"{normalized}/{description}"
+
+
+# Receives: Function inputs declared in the signature for list_gcs_blobs_for_prefix.
+# Produces: Return value and side effects defined by list_gcs_blobs_for_prefix.
+def list_gcs_blobs_for_prefix(storage_client: object, bucket_name: str, object_prefix: str) -> list[object]:
+    # Collect all files emitted for one export object prefix.
+    blobs = storage_client.list_blobs(bucket_name, prefix=object_prefix)
+    return [blob for blob in blobs if not str(blob.name).endswith("/")]
+
+
+# Receives: Function inputs declared in the signature for download_exported_files_from_gcs.
+# Produces: Return value and side effects defined by download_exported_files_from_gcs.
+def download_exported_files_from_gcs(
+    bucket_name: str,
+    project_id: str | None,
+    export_object_prefixes: list[str],
+    destination_dir: Path,
+    poll_seconds: int,
+    timeout_minutes: int,
+    logger: logging.Logger,
+) -> list[dict]:
+    # Download only files associated with the specific export prefixes from this run.
+    storage_client = build_storage_client(project_id)
+    downloaded: list[dict] = []
+
+    for object_prefix in export_object_prefixes:
+        # EE task completion can precede object listing visibility by a short delay.
+        start = time.monotonic()
+        timeout_seconds = timeout_minutes * 60
+        matched_blobs: list[object] = []
+        while True:
+            matched_blobs = list_gcs_blobs_for_prefix(storage_client, bucket_name, object_prefix)
+            if matched_blobs:
+                break
+            elapsed = time.monotonic() - start
+            if elapsed > timeout_seconds:
+                raise TimeoutError(
+                    f"GCS objects for export prefix '{object_prefix}' did not appear within {timeout_minutes} minutes."
+                )
+            logger.info(
+                "Waiting for GCS objects for prefix '%s' (elapsed %.0fs)",
+                object_prefix,
+                elapsed,
+            )
+            time.sleep(max(5, poll_seconds))
+
+        for blob in matched_blobs:
+            filename = Path(str(blob.name)).name
+            destination = destination_dir / filename
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            blob.download_to_filename(str(destination))
+            downloaded.append(
+                {
+                    "export_prefix": object_prefix,
+                    "bucket": bucket_name,
+                    "object_name": blob.name,
+                    "name": filename,
+                    "size": blob.size,
+                    "md5": blob.md5_hash,
+                    "updated": blob.updated.isoformat() if blob.updated else None,
+                    "local_path": str(destination),
+                }
+            )
+            logger.info("Downloaded GCS object: gs://%s/%s -> %s", bucket_name, blob.name, destination)
+
+    return downloaded
+
+
+# Receives: Function inputs declared in the signature for start_export_tasks.
+# Produces: Return value and side effects defined by start_export_tasks.
+def start_export_tasks(
+    args: argparse.Namespace,
+    aoi: object,
+    export_targets: list[str],
+    export_payload: Dict[str, tuple[object, int, str]],
+    repo_tag: str,
+    date_tag: str,
+) -> tuple[list[object], list[str], list[str]]:
+    # Build and start EE export tasks for the selected destination backend.
+    tasks: list[object] = []
+    export_descriptions: list[str] = []
+    export_object_prefixes: list[str] = []
+
+    for target in export_targets:
+        image, scale, suffix = export_payload[target]
+        description = f"{repo_tag}_{suffix}_{date_tag}"
+        export_descriptions.append(description)
+
+        if args.export_destination == "gcs":
+            object_prefix = build_gcs_object_prefix(args.gcs_prefix, description)
+            export_object_prefixes.append(object_prefix)
+            task = export_image_to_cloud_storage(
+                image,
+                aoi,
+                description,
+                scale=scale,
+                bucket=args.gcs_bucket,
+                file_name_prefix=object_prefix,
+            )
+        else:
+            task = export_image_to_drive(
+                image=image,
+                aoi=aoi,
+                description=description,
+                scale=scale,
+                drive_folder=args.drive_folder,
+            )
+
+        tasks.append(task)
+
+    return tasks, export_descriptions, export_object_prefixes
+
+
+# Receives: Function inputs declared in the signature for download_exports_by_destination.
+# Produces: Return value and side effects defined by download_exports_by_destination.
+def download_exports_by_destination(
+    args: argparse.Namespace,
+    export_descriptions: list[str],
+    export_object_prefixes: list[str],
+    destination_dir: Path,
+    logger: logging.Logger,
+) -> list[dict]:
+    # Route post-export download through the destination-specific implementation.
+    if args.download_gcs:
+        print_step("Export - Download from Google Cloud Storage")
+        return download_exported_files_from_gcs(
+            bucket_name=args.gcs_bucket,
+            project_id=args.ee_project_id,
+            export_object_prefixes=export_object_prefixes,
+            destination_dir=destination_dir,
+            poll_seconds=args.gcs_file_poll_seconds,
+            timeout_minutes=args.gcs_file_timeout_minutes,
+            logger=logger,
+        )
+    else:
+        print_step("Export - Download from Google Drive")
+        return download_exported_files_from_drive(
+            drive_folder_name=args.drive_folder,
+            export_descriptions=export_descriptions,
+            destination_dir=destination_dir,
+            poll_seconds=args.drive_file_poll_seconds,
+            timeout_minutes=args.drive_file_timeout_minutes,
+            logger=logger,
+        )
 
 
 # Receives: Function inputs declared in the signature for print_step.
