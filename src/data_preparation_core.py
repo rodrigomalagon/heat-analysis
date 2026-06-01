@@ -222,6 +222,29 @@ def screen_lst_outliers(lst_c: ee.Image, min_c: float = 5.0, max_c: float = 60.0
     return lst_c.updateMask(valid).rename("LST_C")
 
 
+# Receives: AOI bounding box rectangle and target scale for the distance image.
+# Produces: DIST_COAST image in meters where each land pixel holds its Euclidean distance
+#           to the nearest sea pixel, clipped to aoi_bbox.
+def compute_distance_to_coast(
+    aoi_bbox: ee.Geometry,
+    target_scale: int = 30,
+    max_distance_m: int = 100_000,
+) -> ee.Image:
+    # Filter LSIB to all countries that intersect the bbox so that neighboring-country
+    # land areas are also marked as land.  Without this, an inland border shared with a
+    # neighboring country would be misidentified as a coastline.
+    all_land = ee.FeatureCollection("USDOS/LSIB_SIMPLE/2017").filterBounds(aoi_bbox)
+    # Sea = constant 1 everywhere within bbox; paint every intersecting land polygon as 0.
+    sea_image = ee.Image.constant(1).paint(all_land, 0).clip(aoi_bbox)
+    # Reproject to a metric CRS so the Euclidean kernel radius is interpreted in meters.
+    sea_metric = sea_image.reproject(crs="EPSG:3857", scale=target_scale)
+    # distance() returns distance to the nearest non-zero (sea) pixel for each land pixel.
+    # Pixels farther than max_distance_m from any sea pixel would be masked by the kernel;
+    # unmask them with max_distance_m so the feature stays non-null across the full AOI.
+    dist = sea_metric.distance(ee.Kernel.euclidean(max_distance_m, "meters"))
+    return dist.unmask(max_distance_m).rename("DIST_COAST").toFloat()
+
+
 # Receives: Function inputs declared in the signature for build_feature_stack.
 # Produces: Return value and side effects defined by build_feature_stack.
 def build_feature_stack(
@@ -230,6 +253,7 @@ def build_feature_stack(
     lst_c: ee.Image,
     target_scale: int = 30,
     aoi: ee.Geometry = None,
+    dist_coast: ee.Image = None,
 ) -> ee.Image:
     # Harmonize predictors to one grid before stacking for modeling.
     target_proj = lst_c.projection().atScale(target_scale)
@@ -244,7 +268,10 @@ def build_feature_stack(
     ndbi = clip_if_needed(indices["NDBI"].reproject(target_proj).toFloat())
     ndwi = clip_if_needed(indices["NDWI"].reproject(target_proj).toFloat())
     lst = clip_if_needed(lst_c.reproject(target_proj).toFloat())
-    stack = ee.Image.cat([sentinel_bands, ndvi, ndbi, ndwi, lst]).toFloat()
+    bands = [sentinel_bands, ndvi, ndbi, ndwi, lst]
+    if dist_coast is not None:
+        bands.append(clip_if_needed(dist_coast.reproject(target_proj).toFloat()))
+    stack = ee.Image.cat(bands).toFloat()
     # Force common valid-pixel support across all predictor bands.
     common_mask = stack.mask().reduce(ee.Reducer.min())
     return stack.updateMask(common_mask)

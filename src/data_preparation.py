@@ -23,6 +23,7 @@ from data_preparation_core import (
     WorkflowConfig,
     build_aoi,
     build_coastal_land_aoi,
+    compute_distance_to_coast,
     download_exports_by_destination,
     ensure_data_structure,
     save_manifest,
@@ -496,8 +497,15 @@ def compute_workflow_products(
     lst_c = screen_lst_outliers(lst_raw_c, min_c=args.lst_min_c, max_c=args.lst_max_c)
 
     print_step("Task 6/8 - Harmonize and Build Feature Stack")
+    # Compute distance to coast from the full bbox so all-land pixels get a valid distance.
+    # Using the raw bbox (not the coastal-land clip) ensures the sea region is always present
+    # inside the bbox, which is required for the distance kernel to produce non-null values.
+    bbox_aoi = build_aoi(config)
+    dist_coast = compute_distance_to_coast(bbox_aoi, target_scale=args.target_scale)
     # Enforce the same explicit AOI crop used by categorical outputs before export.
-    feature_stack = build_feature_stack(s2_composite, indices, lst_c, target_scale=args.target_scale, aoi=analysis_aoi)
+    feature_stack = build_feature_stack(
+        s2_composite, indices, lst_c, target_scale=args.target_scale, aoi=analysis_aoi, dist_coast=dist_coast
+    )
     lst_proj = lst_c.projection()
     lst_proj_info = lst_proj.getInfo() or {}
     logger.info(

@@ -1,4 +1,4 @@
-# Scientific Workflow for Heat Analysis
+﻿# Scientific Workflow for Heat Analysis
 
 This document describes the scientific preprocessing methodology, compositing strategies, thermal retrieval, and validation procedures implemented in this repository.
 
@@ -28,7 +28,7 @@ The heat analysis workflow follows these steps:
 
 8. **Harmonize predictors** — Resample all index and thermal bands to a common grid (default 30 m) and resolution with bilinear interpolation.
 
-9. **Build feature stack** — Combine all predictors into a single multiband image with a shared valid-pixel mask.
+9. **Build feature stack** — Combine all predictors into a single multiband image with a shared valid-pixel mask. Includes Sentinel-2 spectral bands, NDVI, NDBI, NDWI, LST, and **DIST_COAST** (distance to nearest sea pixel in metres).
 
 10. **Define baseline heat-risk classes** — Build a low / medium / high label layer from AOI-specific LST quantiles (default tertiles at the 33rd and 66th percentiles).
 
@@ -36,6 +36,61 @@ The heat analysis workflow follows these steps:
    - Band statistics (min, max, mean).
    - Valid-pixel fraction per layer.
    - LST outlier fraction before screening.
+## Post-Validation Sub-Phase
+
+These steps execute after the sanity checks (step 11) to make the run outputs available for downstream ML training.
+
+### 9.5 Distance to coast enrichment
+
+After the core feature stack is assembled, a **DIST_COAST** band is added to each pixel:
+
+1. Load the USDOS LSIB Simple 2017 country polygons filtered to all features that intersect the AOI bounding box.  Filtering by the *full* bounding box (not the coastal-land clip) is deliberate: it ensures that any neighboring-country territory inside the bbox is painted as land, so those pixels are never misclassified as sea.
+2. Paint a constant image of 1 (sea) with 0 (land) over every intersecting land polygon and clip the result to the AOI bounding box.
+3. Reproject to EPSG:3857 at the target scale (default 30 m) so the Euclidean kernel radius is measured in metres.
+4. Apply `ee.Image.distance(ee.Kernel.euclidean(100 000, 'meters'))` to obtain, for every pixel, the distance in metres to the nearest sea pixel.
+5. Fill pixels beyond the kernel radius (very far inland, unlikely within coastal AOIs) with the max distance value using `.unmask(100_000)` so the band stays non-null across the entire stack.
+6. Reproject and clip to the harmonized target grid before concatenating into the feature stack.
+
+**Why DIST_COAST matters for heat modelling**
+
+Proximity to the sea modulates land surface temperature through sea-breeze circulation, higher humidity, and maritime thermal inertia.  Including DIST_COAST lets the model distinguish coastal cooling from inland warming without relying solely on spectral proxies.
+
+**Inland boundary detection strategy**
+
+Country boundary polygons contain both coastal edges and inland borders shared with neighbouring countries.  To avoid treating an inland border as a coastline, this workflow uses the *complement of all land polygons that intersect the bounding box* as the sea mask.  Any territory belonging to a neighbouring country is therefore still marked as land (0) and excluded from the sea region, so the distance computation is anchored only to actual sea pixels.
+
+### 12. Export to cloud destination
+
+1. Assemble the `export_payload` dict mapping each canonical target name to `(image, scale, suffix)`.
+2. For each resolved export target, build the description string `{repo_tag}_{suffix}_{date_tag}` for traceability.
+3. Submit async Earth Engine export tasks:
+   - **GCS:** `Export.image.toCloudStorage` with the configured bucket and `{gcs_prefix}/{description}` object prefix.
+   - **Drive:** `Export.image.toDrive` with the configured folder.
+4. Record task IDs in the run manifest.
+
+### 13. Download exported artefacts
+
+Only executed when `--download-gcs` or `--download-drive` is passed.
+
+1. Poll all submitted tasks every `--task-poll-seconds` seconds until every task reaches a terminal state (`COMPLETED`, `FAILED`, or `CANCELLED`), or until `--task-timeout-minutes` is reached.
+2. Once tasks complete, poll the destination for each expected export prefix:
+   - **GCS:** `storage.Client.list_blobs` with the object prefix, waiting up to `--gcs-file-timeout-minutes`.
+   - **Drive:** Drive Files API query by parent folder and file name prefix, waiting up to `--drive-file-timeout-minutes`.
+3. Stream each file to `data/00_inbox/{run_id}/`.
+4. Record downloaded file metadata (name, size, md5, local path) in the run manifest.
+
+### 14. ML pre-processing (`src/ml_preprocess.py`)
+
+Run after downloading to produce training-ready rasters in `data/02_ml_ready/{run_id}/`:
+
+1. Locate the latest (or specified) run folder under `data/01_preprocessed` / `data/01_preprocessed_gee`.
+2. Open the feature stack GeoTIFF; resolve band names from embedded descriptions (falling back to `band_N`).
+3. Drop excluded bands (default: `LST_C` to prevent label leakage).
+4. Optionally scale predictors per `--scale-method`: `none` | `zscore` | `minmax`.
+5. Load the heat-risk label raster and cast to `int16` (valid classes: 1 / 2 / 3).
+6. Write `feature_stack_ml_ready.tif` (float32, NaN nodata) and `heat_risk_ml_ready.tif` (int16, 0 nodata).
+7. Write `ml_ready_manifest.json` with feature names, excluded bands, and scaling parameters for reproducibility.
+
 
 ## Scientific Rationale
 
@@ -72,6 +127,18 @@ LST retrievals from satellite thermal bands can contain unphysical values due to
 - Radiometric saturation or sensor artifacts.
 
 Configurable bounds (default 8–55 °C for summer in temperate zones) provide a practical QC layer.
+
+### Distance to coast
+
+**Code location:** `src/data_preparation_core.py` u{2192} `compute_distance_to_coast()`
+
+**Why DIST_COAST is computed from the full bbox (not the coastal-land AOI)**
+
+The distance-to-sea computation requires actual sea pixels to be present inside the bounding box.  If the clipped coastal-land AOI were used instead, the sea region would already be removed and the distance kernel would have no non-zero (sea) target pixels, producing a uniformly masked output.  Using the raw bounding box rectangle preserves the sea pixels on the eastern side of the AOI (Mediterranean), so every land pixel can reach at least one sea pixel within the 100 km kernel radius.
+
+**Inland boundary detection**
+
+Country boundary polygons contain both coastal edges and inland borders.  This workflow avoids misidentifying an inland border as a coastline by painting *all* land polygons that intersect the bounding box as land (0), regardless of which country they belong to.  Only pixels that fall outside all intersecting land polygons are treated as sea (1).
 
 ### Feature harmonization
 
