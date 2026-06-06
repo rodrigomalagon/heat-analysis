@@ -239,14 +239,15 @@ def compute_distance_to_coast(
     all_land = ee.FeatureCollection("USDOS/LSIB_SIMPLE/2017").filterBounds(aoi_bbox)
     # Sea = constant 1 everywhere within bbox; paint every intersecting land polygon as 0.
     sea_image = ee.Image.constant(1).paint(all_land, 0).clip(aoi_bbox)
-    # Reproject to a metric CRS so the Euclidean kernel radius is interpreted in meters.
-    # Use a coarser internal scale for the distance kernel to stay within EE kernel-size limits.
-    kernel_scale = max(250, int(target_scale))
+    # Reproject to metric CRS and cap kernel radius in pixels to avoid EE limit errors.
+    # Keep at most 512 px radius: scale >= max_distance_m / 512 guarantees safe kernels.
+    min_safe_scale_m = int((max_distance_m + 511) // 512)
+    kernel_scale = max(min_safe_scale_m, int(target_scale))
+    kernel_radius_px = max(1, min(512, int(max_distance_m // kernel_scale)))
     sea_metric = sea_image.reproject(crs="EPSG:3857", scale=kernel_scale)
-    # distance() returns distance to the nearest non-zero (sea) pixel for each land pixel.
-    # Pixels farther than max_distance_m from any sea pixel would be masked by the kernel;
-    # unmask them with max_distance_m so the feature stays non-null across the full AOI.
-    dist = sea_metric.distance(ee.Kernel.euclidean(max_distance_m, "meters"))
+    # Run distance in pixel units (bounded kernel) and convert back to meters.
+    # Pixels farther than max_distance_m from any sea pixel are filled with max_distance_m.
+    dist = sea_metric.distance(ee.Kernel.euclidean(kernel_radius_px, "pixels")).multiply(kernel_scale)
     dist = dist.unmask(max_distance_m).rename("DIST_COAST").toFloat()
     if output_projection is not None:
         dist = dist.reproject(output_projection).toFloat()
