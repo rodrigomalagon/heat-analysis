@@ -231,6 +231,7 @@ def compute_distance_to_coast(
     aoi_bbox: ee.Geometry,
     target_scale: int = 30,
     max_distance_m: int = 100_000,
+    output_projection: ee.Projection | None = None,
 ) -> ee.Image:
     # Filter LSIB to all countries that intersect the bbox so that neighboring-country
     # land areas are also marked as land.  Without this, an inland border shared with a
@@ -239,12 +240,17 @@ def compute_distance_to_coast(
     # Sea = constant 1 everywhere within bbox; paint every intersecting land polygon as 0.
     sea_image = ee.Image.constant(1).paint(all_land, 0).clip(aoi_bbox)
     # Reproject to a metric CRS so the Euclidean kernel radius is interpreted in meters.
-    sea_metric = sea_image.reproject(crs="EPSG:3857", scale=target_scale)
+    # Use a coarser internal scale for the distance kernel to stay within EE kernel-size limits.
+    kernel_scale = max(250, int(target_scale))
+    sea_metric = sea_image.reproject(crs="EPSG:3857", scale=kernel_scale)
     # distance() returns distance to the nearest non-zero (sea) pixel for each land pixel.
     # Pixels farther than max_distance_m from any sea pixel would be masked by the kernel;
     # unmask them with max_distance_m so the feature stays non-null across the full AOI.
     dist = sea_metric.distance(ee.Kernel.euclidean(max_distance_m, "meters"))
-    return dist.unmask(max_distance_m).rename("DIST_COAST").toFloat()
+    dist = dist.unmask(max_distance_m).rename("DIST_COAST").toFloat()
+    if output_projection is not None:
+        dist = dist.reproject(output_projection).toFloat()
+    return dist
 
 
 # Receives: Function inputs declared in the signature for build_feature_stack.
@@ -255,7 +261,6 @@ def build_feature_stack(
     lst_c: ee.Image,
     target_scale: int = 30,
     aoi: ee.Geometry = None,
-    dist_coast: ee.Image = None,
 ) -> ee.Image:
     # Harmonize predictors to one grid before stacking for modeling.
     target_proj = lst_c.projection().atScale(target_scale)
@@ -271,8 +276,6 @@ def build_feature_stack(
     ndwi = clip_if_needed(indices["NDWI"].reproject(target_proj).toFloat())
     lst = clip_if_needed(lst_c.reproject(target_proj).toFloat())
     bands = [sentinel_bands, ndvi, ndbi, ndwi, lst]
-    if dist_coast is not None:
-        bands.append(clip_if_needed(dist_coast.reproject(target_proj).toFloat()))
     stack = ee.Image.cat(bands).toFloat()
     # Force common valid-pixel support across all predictor bands.
     common_mask = stack.mask().reduce(ee.Reducer.min())
@@ -290,8 +293,8 @@ def build_heat_risk_classes(
 ) -> Tuple[ee.Image, Dict[str, float]]:
     # Build a simple, reproducible heat-risk target from the seasonal LST distribution.
     # The class breaks are AOI-specific quantiles so the baseline stays balanced across runs.
-    # Preserve native LST grid here; reduceRegion/export scale controls downstream resolution.
-    lst_target = lst_c.toFloat()
+    # Harmonize to the requested LST grid so target/export share one projection and scale.
+    lst_target = lst_c.reproject(lst_c.projection().atScale(target_scale)).toFloat()
 
     # Compute AOI-local percentile thresholds that define low/medium/high heat classes.
     thresholds = lst_target.reduceRegion(
@@ -803,7 +806,7 @@ def download_exports_by_destination(
 ) -> list[dict]:
     # Route post-export download through the destination-specific implementation.
     if args.download_gcs:
-        print_step("Export - Download from Google Cloud Storage")
+        print_step("Export - Download from Google Cloud Storage", logger)
         return download_exported_files_from_gcs(
             bucket_name=args.gcs_bucket,
             project_id=args.ee_project_id,
@@ -814,7 +817,7 @@ def download_exports_by_destination(
             logger=logger,
         )
     else:
-        print_step("Export - Download from Google Drive")
+        print_step("Export - Download from Google Drive", logger)
         return download_exported_files_from_drive(
             drive_folder_name=args.drive_folder,
             export_descriptions=export_descriptions,

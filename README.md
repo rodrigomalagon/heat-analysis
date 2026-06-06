@@ -8,7 +8,8 @@ This repository implements a preprocessing pipeline that:
 - Builds seasonal composites using median or percentile reduction.
 - Derives spectral indices (NDVI, NDBI, NDWI) and land surface temperature (LST).
 - Screens LST outliers and harmonizes all predictors to a common spatial grid.
-- Generates a multiband feature stack with shared validity mask for downstream ML.
+- Generates a multiband satellite feature stack with shared validity mask for downstream ML.
+- Exports distance-to-coast as a separate raster so it can be merged explicitly during ML preprocessing.
 
 See [SCIENTIFIC_WORKFLOW.md](SCIENTIFIC_WORKFLOW.md) for detailed methodology, scientific rationale, and data references.
 
@@ -141,7 +142,7 @@ python .\src\data_preparation.py --export
 | `--aoi-country-iso3` | str | `ESP` | ISO-3 country code used by `--aoi-clip-mode coastal_land` (for example `ESP`). |
 | `--export` | flag | `False` | Enable export of derived outputs. |
 | `--export-destination` | enum | `gcs` | Export backend: `drive` or `gcs`. |
-| `--export-targets TARGET [TARGET ...]` | list[str] | all supported targets | Export subset. Aliases: `s2|s2_composite`, `ndvi`, `ndbi`, `ndwi`, `lst|lst_c`, `stack|feature_stack`, `heat_risk`. |
+| `--export-targets TARGET [TARGET ...]` | list[str] | all supported targets | Export subset. Aliases: `s2|s2_composite`, `ndvi`, `ndbi`, `ndwi`, `lst|lst_c`, `dist|dist_coast|distance_to_coast`, `stack|feature_stack|satellite_stack|satellite_features`, `heat_risk`. |
 | `--download-drive` | flag | `False` | Wait for tasks and download matching exports from Drive. |
 | `--download-gcs` | flag | `False` | Wait for tasks and download matching exports from GCS. |
 | `--drive-folder` | str | `gee_exports` | Drive folder that receives Earth Engine exports. |
@@ -169,6 +170,7 @@ Rules and interactions:
 - You can switch AOI clipping with `--aoi-clip-mode` (`coastal_land` or `none`) and set country context with `--aoi-country-iso3`.
 - LST outlier bounds are configurable with `--lst-min-c` and `--lst-max-c`.
 - Feature stack grid is configurable with `--target-scale`.
+- `feature_stack` contains Sentinel bands + NDVI/NDBI/NDWI + LST_C (distance-to-coast is exported separately as `dist_coast`).
 - Export tasks are asynchronous Earth Engine tasks and appear in EE Tasks panel.
 
 ## ML Workflow
@@ -251,10 +253,13 @@ Feature exclusion to prevent leakage (for example removing `LST_C`) is configure
 |-----------|---------|-------------|
 | `--input-root` | `data/01_preprocessed` | Root folder with preprocessed run-id subfolders. |
 | `--run-id` | latest run folder | Specific run id to prepare. |
-| `--feature-pattern` | `*feature_stack*.tif` | Pattern to find predictor raster. |
+| `--feature-pattern` | `*feature_stack*.tif` | Fallback single-pattern predictor search (used when `--feature-patterns` is omitted). |
+| `--feature-patterns` | `None` | Comma-separated patterns for multiple predictor rasters to merge (for example satellite stack + distance raster). |
+| `--feature-reference-pattern` | `None` | Optional pattern to pick which resolved feature raster defines the common alignment grid. |
 | `--label-pattern` | `*heat_risk*.tif` | Pattern to find class-label raster. |
 | `--exclude-features` | `LST_C` | Comma-separated predictors to remove before ML output. |
 | `--scale-method` | `none` | Optional per-band scaling (`none`, `zscore`, `minmax`). |
+| `--merge-mask-strategy` | `intersection` | Valid-data mask merge policy across feature bands (`intersection` or `union`). |
 | `--output-root` | `data/02_ml_ready` | Output root for ML-ready run folders. |
 
 ## GCS and Drive Exports
@@ -303,6 +308,12 @@ With GCS download:
 
 ```powershell
 python .\src\data_preparation.py --export --export-destination gcs --gcs-bucket your-bucket-name --export-targets stack --download-gcs
+```
+
+Satellite naming alias (equivalent to `stack`/`feature_stack`):
+
+```powershell
+python .\src\data_preparation.py --export --export-targets satellite_features dist --download-gcs
 ```
 
 ### Export operational notes

@@ -63,11 +63,16 @@ SUPPORTED_EXPORT_TARGETS = {
     "heat_risk": "heat_risk",
     "risk": "heat_risk",
     "labels": "heat_risk",
+    "dist": "dist_coast",
+    "dist_coast": "dist_coast",
+    "distance_to_coast": "dist_coast",
     "feature_stack": "feature_stack",
     "stack": "feature_stack",
+    "satellite_stack": "feature_stack",
+    "satellite_features": "feature_stack",
 }
 
-DEFAULT_EXPORT_ORDER = ["s2_composite", "ndvi", "ndbi", "ndwi", "lst_c", "heat_risk", "feature_stack"]
+DEFAULT_EXPORT_ORDER = ["s2_composite", "ndvi", "ndbi", "ndwi", "lst_c", "dist_coast", "heat_risk", "feature_stack"]
 
 LOGGER_NAME = "data_preparation"
 DEFAULT_DRIVE_FOLDER = "gee_exports"
@@ -112,7 +117,7 @@ def run_exports(
     if not (args.download_drive or args.download_gcs):
         return
 
-    print_step("Export - Wait for task completion")
+    print_step("Export - Wait for task completion", logger)
     statuses = wait_for_export_tasks(tasks, args.task_poll_seconds, args.task_timeout_minutes, logger)
     run_manifest["export_task_statuses"] = statuses
     save_manifest(manifest_path, run_manifest)
@@ -198,7 +203,9 @@ def parse_args(default_project_id: str) -> argparse.Namespace:
         metavar="TARGET",
         help=(
             "Optional list of outputs to export. Supported aliases: "
-            "s2|s2_composite, ndvi, ndbi, ndwi, lst|lst_c, stack|feature_stack. "
+            "s2|s2_composite, ndvi, ndbi, ndwi, lst|lst_c, "
+            "dist|dist_coast|distance_to_coast, "
+            "stack|feature_stack|satellite_stack|satellite_features, heat_risk. "
             "You can pass space-separated or comma-separated values."
         ),
     )
@@ -480,8 +487,10 @@ def compute_workflow_products(
     print_step("Task 5/9 - Derive Indices and LST", logger)
     indices = compute_indices(s2_composite)
     lst_raw_c = compute_lst_celsius(lx_composite)
-    print_lst_outlier_fraction(lst_raw_c, analysis_aoi, scale=30, min_c=args.lst_min_c, max_c=args.lst_max_c)
+    print_lst_outlier_fraction(lst_raw_c, analysis_aoi, scale=args.target_scale, min_c=args.lst_min_c, max_c=args.lst_max_c)
     lst_c = screen_lst_outliers(lst_raw_c, min_c=args.lst_min_c, max_c=args.lst_max_c)
+    lst_target_proj = lst_c.projection().atScale(args.target_scale)
+    lst_c = lst_c.reproject(lst_target_proj).toFloat()
 
     print_step("Task 6/9 - Harmonize and Build Feature Stack", logger)
     
@@ -489,15 +498,19 @@ def compute_workflow_products(
     # Using the raw bbox (not the coastal-land clip) ensures the sea region is always present
     # inside the bbox, which is required for the distance kernel to produce non-null values.
     bbox_aoi = build_aoi(config)
-    dist_coast = compute_distance_to_coast(bbox_aoi, target_scale=args.target_scale)
+    dist_coast = compute_distance_to_coast(
+        bbox_aoi,
+        target_scale=args.target_scale,
+        output_projection=lst_target_proj,
+    )
     # Enforce the same explicit AOI crop used by categorical outputs before export.
     feature_stack = build_feature_stack(
-        s2_composite, indices, lst_c, target_scale=args.target_scale, aoi=analysis_aoi, dist_coast=dist_coast
+        s2_composite, indices, lst_c, target_scale=args.target_scale, aoi=analysis_aoi
     )
     lst_proj = lst_c.projection()
     lst_proj_info = lst_proj.getInfo() or {}
     logger.info(
-        "LST_C before harmonization projection: crs=%s | nominal_scale_m=%s | transform=%s",
+        "LST_C harmonized projection: crs=%s | nominal_scale_m=%s | transform=%s",
         lst_proj_info.get("crs"),
         lst_proj.nominalScale().getInfo(),
         lst_proj_info.get("transform"),
@@ -533,6 +546,7 @@ def compute_workflow_products(
         "analysis_aoi": analysis_aoi,
         "indices": indices,
         "lst_c": lst_c,
+        "dist_coast": dist_coast,
         "feature_stack": feature_stack,
         "heat_risk": heat_risk,
         "heat_risk_thresholds": heat_risk_thresholds,
@@ -556,11 +570,11 @@ def run_validation_statistics(
         print_band_stats(indices["NDVI"], analysis_aoi, scale=10, label="NDVI")
         print_band_stats(indices["NDBI"], analysis_aoi, scale=20, label="NDBI")
         print_band_stats(indices["NDWI"], analysis_aoi, scale=10, label="NDWI")
-        print_band_stats(lst_c, analysis_aoi, scale=30, label="LST_C")
+        print_band_stats(lst_c, analysis_aoi, scale=args.target_scale, label="LST_C")
         print_valid_pixel_fraction(indices["NDVI"], analysis_aoi, scale=10, label="NDVI")
         print_valid_pixel_fraction(indices["NDBI"], analysis_aoi, scale=20, label="NDBI")
         print_valid_pixel_fraction(indices["NDWI"], analysis_aoi, scale=10, label="NDWI")
-        print_valid_pixel_fraction(lst_c, analysis_aoi, scale=30, label="LST_C")
+        print_valid_pixel_fraction(lst_c, analysis_aoi, scale=args.target_scale, label="LST_C")
         print_valid_pixel_fraction(feature_stack.select("NDVI"), analysis_aoi, scale=args.target_scale, label="FEATURE_STACK")
     else:
         print("Validation statistics skipped (use --validate-statistics to enable).")
@@ -634,7 +648,8 @@ def main() -> None:
             "ndvi": (products["indices"]["NDVI"], 10, "ndvi"),
             "ndbi": (products["indices"]["NDBI"], 20, "ndbi"),
             "ndwi": (products["indices"]["NDWI"], 10, "ndwi"),
-            "lst_c": (products["lst_c"], 30, "lst_c"),
+            "lst_c": (products["lst_c"], args.target_scale, "lst_c"),
+            "dist_coast": (products["dist_coast"], args.target_scale, "dist_coast"),
             "heat_risk": (products["heat_risk"], args.target_scale, "heat_risk"),
             "feature_stack": (products["feature_stack"], args.target_scale, "feature_stack"),
         }
