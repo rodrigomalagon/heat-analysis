@@ -98,25 +98,25 @@ Get-Content "$env:APPDATA\gcloud\application_default_credentials.json" -Raw | Co
 ### Run with defaults (summer 2025)
 
 ```powershell
-python .\src\heat_workflow.py
+python .\src\data_preparation.py
 ```
 
 ### Run with custom parameters
 
 ```powershell
-python .\src\heat_workflow.py --start-date 2025-06-01 --end-date 2025-09-30 --sentinel-cloud-max 20 --landsat-cloud-max 20 --bbox -0.25 39.7 0.15 40.10
+python .\src\data_preparation.py --start-date 2025-06-01 --end-date 2025-09-30 --sentinel-cloud-max 20 --landsat-cloud-max 20 --bbox -0.25 39.7 0.15 40.10
 ```
 
 ### Run with percentile composite and custom LST screening
 
 ```powershell
-python .\src\heat_workflow.py --composite-method percentile --seasonal-percentile 60 --lst-min-c 8 --lst-max-c 55 --target-scale 30
+python .\src\data_preparation.py --composite-method percentile --seasonal-percentile 60 --lst-min-c 8 --lst-max-c 55 --target-scale 30
 ```
 
 ### Run and export outputs (default destination: GCS)
 
 ```powershell
-python .\src\heat_workflow.py --export
+python .\src\data_preparation.py --export
 ```
 
 ### Python CLI parameters
@@ -172,7 +172,7 @@ Rules and interactions:
 
 ## ML Workflow
 
-`src/heat_workflow.py` is dedicated to data generation/export/download.
+`src/data_preparation.py` is dedicated to data generation/export/download.
 `src/ml_preprocess.py` transforms preprocessed rasters into ML-ready inputs.
 `src/train_model.py` is dedicated to local model training from already downloaded rasters.
 `src/spatial_cv.py` provides spatial cross-validation utilities for robust model evaluation.
@@ -261,19 +261,19 @@ Feature exclusion to prevent leakage (for example removing `LST_C`) is configure
 ### Export to Google Cloud Storage
 
 ```powershell
-python .\src\heat_workflow.py --export --export-destination gcs --gcs-bucket your-bucket-name
+python .\src\data_preparation.py --export --export-destination gcs --gcs-bucket your-bucket-name
 ```
 
 ### Export and download from GCS
 
 ```powershell
-python .\src\heat_workflow.py --export --export-destination gcs --gcs-bucket your-bucket-name --download-gcs
+python .\src\data_preparation.py --export --export-destination gcs --gcs-bucket your-bucket-name --download-gcs
 ```
 
 ### Export and download from Drive
 
 ```powershell
-python .\src\heat_workflow.py --export --download-drive
+python .\src\data_preparation.py --export --download-drive
 ```
 
 Downloaded files are saved under `data/00_inbox/<run_id>/`.
@@ -283,25 +283,25 @@ Downloaded files are saved under `data/00_inbox/<run_id>/`.
 Space-separated:
 
 ```powershell
-python .\src\heat_workflow.py --export --export-targets ndvi lst stack
+python .\src\data_preparation.py --export --export-targets ndvi lst stack
 ```
 
 Comma-separated:
 
 ```powershell
-python .\src\heat_workflow.py --export --export-targets ndvi,lst,feature_stack
+python .\src\data_preparation.py --export --export-targets ndvi,lst,feature_stack
 ```
 
 With Drive download:
 
 ```powershell
-python .\src\heat_workflow.py --export --export-targets stack --download-drive
+python .\src\data_preparation.py --export --export-targets stack --download-drive
 ```
 
 With GCS download:
 
 ```powershell
-python .\src\heat_workflow.py --export --export-destination gcs --gcs-bucket your-bucket-name --export-targets stack --download-gcs
+python .\src\data_preparation.py --export --export-destination gcs --gcs-bucket your-bucket-name --export-targets stack --download-gcs
 ```
 
 ### Export operational notes

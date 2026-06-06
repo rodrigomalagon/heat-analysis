@@ -21,8 +21,10 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from dotenv import load_dotenv
 
+# Set LOGGER to module-level logger so it can be used in all functions without passing as an argument.
+LOGGER = logging.getLogger("data_preparation")
 
-LOGGER = logging.getLogger("heat_analysis")
+
 
 
 @dataclass(frozen=True)
@@ -814,9 +816,9 @@ def download_exports_by_destination(
 
 # Receives: Function inputs declared in the signature for print_step.
 # Produces: Return value and side effects defined by print_step.
-def print_step(title: str) -> None:
+def print_step(title: str, logger: logging.Logger) -> None:
     # Emit a compact step banner so users can follow long workflow runs.
     message = f"\n=== {title} ==="
-    LOGGER.info(message)
+    logger.info(message)
 
 

@@ -322,9 +322,9 @@ def resolve_export_targets(raw_targets: Iterable[str] | None) -> List[str]:
     return resolved
 
 
-# Receives: Function inputs declared in the signature for configure_logging.
-# Produces: Return value and side effects defined by configure_logging.
-def configure_logging(log_dir: Path, run_id: str) -> Path:
+# Receives: Directory for logs and the run ID used to name the log file.
+# Produces: Tuple with log file path and configured logger writing to file/stdout.
+def configure_logging(log_dir: Path, run_id: str) -> tuple[Path, logging.Logger]:
     # Write a timestamped run log locally so each execution is auditable.
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / f"{LOGGER_NAME}_{run_id}.log"
@@ -344,7 +344,7 @@ def configure_logging(log_dir: Path, run_id: str) -> Path:
     stream_handler.setFormatter(formatter)
     logger.addHandler(stream_handler)
 
-    return log_path
+    return log_path, logger
 
 
 # Receives: Function inputs declared in the signature for validate_runtime_args.
@@ -426,7 +426,7 @@ def log_run_configuration(
     logger: logging.Logger,
 ) -> None:
     # Emit a compact run summary before expensive Earth Engine operations.
-    print_step("Task 1/8 - Run Configuration")
+    print_step("Task 1/9 - Run Configuration", logger)
     logger.info("Date range: %s -> %s", args.start_date, args.end_date)
     logger.info("Composite method: %s | Percentile: %s", args.composite_method, args.seasonal_percentile)
     logger.info("LST bounds (C): [%s, %s] | Target scale (m): %s", args.lst_min_c, args.lst_max_c, args.target_scale)
@@ -443,11 +443,11 @@ def log_run_configuration(
         logger.info("Export destination: %s", args.export_destination)
 
 
-# Receives: Function inputs declared in the signature for build_analysis_aoi.
-# Produces: Return value and side effects defined by build_analysis_aoi.
-def build_analysis_aoi(args: argparse.Namespace, config: WorkflowConfig) -> object:
+# Receives: Runtime arguments, workflow config, and configured workflow logger.
+# Produces: AOI geometry (optionally coastal-land clipped) and logs the step banner.
+def build_analysis_aoi(args: argparse.Namespace, config: WorkflowConfig, logger: logging.Logger) -> object:
     # Build base AOI and optionally clip coastal sea while preserving inland waters.
-    print_step("Task 2/8 - Initialize Earth Engine and AOI")
+    print_step("Task 2/9 - Initialize Earth Engine and AOI", logger)
     init_ee(args.ee_project_id)
     base_aoi = build_aoi(config)
     if args.aoi_clip_mode == "coastal_land":
@@ -464,13 +464,13 @@ def compute_workflow_products(
     logger: logging.Logger,
 ) -> Dict[str, object]:
     # Execute the full scientific pipeline from collections to heat-risk outputs.
-    print_step("Task 3/8 - Retrieve Collections")
+    print_step("Task 3/9 - Retrieve Collections", logger)
     s2 = get_sentinel_collection(analysis_aoi, config)
     lx = get_landsat_collection(analysis_aoi, config)
     print_collection_summary("Sentinel-2", s2)
     print_collection_summary("Landsat 8/9 L2", lx)
 
-    print_step("Task 4/8 - Build Seasonal Composites")
+    print_step("Task 4/9 - Build Seasonal Composites", logger)
     s2_composite = build_seasonal_composite(s2, analysis_aoi, args.composite_method, args.seasonal_percentile)
     lx_composite = build_seasonal_composite(lx, analysis_aoi, args.composite_method, args.seasonal_percentile)
     s2_proj = s2_composite.select("B4").projection()
@@ -490,13 +490,14 @@ def compute_workflow_products(
         lx_proj_info.get("transform"),
     )
 
-    print_step("Task 5/8 - Derive Indices and LST")
+    print_step("Task 5/9 - Derive Indices and LST", logger)
     indices = compute_indices(s2_composite)
     lst_raw_c = compute_lst_celsius(lx_composite)
     print_lst_outlier_fraction(lst_raw_c, analysis_aoi, scale=30, min_c=args.lst_min_c, max_c=args.lst_max_c)
     lst_c = screen_lst_outliers(lst_raw_c, min_c=args.lst_min_c, max_c=args.lst_max_c)
 
-    print_step("Task 6/8 - Harmonize and Build Feature Stack")
+    print_step("Task 6/9 - Harmonize and Build Feature Stack", logger)
+    
     # Compute distance to coast from the full bbox so all-land pixels get a valid distance.
     # Using the raw bbox (not the coastal-land clip) ensures the sea region is always present
     # inside the bbox, which is required for the distance kernel to produce non-null values.
@@ -523,7 +524,7 @@ def compute_workflow_products(
         stack_proj_info.get("transform"),
     )
 
-    print_step("Task 7/8 - Define Heat-Risk Classes")
+    print_step("Task 7/9 - Define Heat-Risk Classes", logger)
     heat_risk, heat_risk_thresholds = build_heat_risk_classes(
         lst_c,
         analysis_aoi,
@@ -552,17 +553,18 @@ def compute_workflow_products(
     }
 
 
-# Receives: Function inputs declared in the signature for run_validation_statistics.
-# Produces: Return value and side effects defined by run_validation_statistics.
+# Receives: Runtime args, products, AOI, and logger used for run progress banners.
+# Produces: Validation stats logs/prints when enabled; otherwise emits skipped message.
 def run_validation_statistics(
     args: argparse.Namespace,
     analysis_aoi: object,
     indices: Dict[str, object],
     lst_c: object,
     feature_stack: object,
+    logger: logging.Logger,
 ) -> None:
     # Emit summary quality checks for indices, temperature, and valid-data support.
-    print_step("Task 8/8 - Validation Statistics")
+    print_step("Task 8/9 - Validation Statistics", logger)
     if args.validate_statistics:
         print_band_stats(indices["NDVI"], analysis_aoi, scale=10, label="NDVI")
         print_band_stats(indices["NDBI"], analysis_aoi, scale=20, label="NDBI")
@@ -588,8 +590,7 @@ def main() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     data_paths = ensure_data_structure(repo_root)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    log_path = configure_logging(repo_root / "logs", run_id)
-    logger = logging.getLogger(LOGGER_NAME)
+    log_path, logger = configure_logging(repo_root / "logs", run_id)
 
     export_targets = resolve_export_targets(args.export_targets)
     if args.export_targets and not args.export:
@@ -619,7 +620,7 @@ def main() -> None:
     logger.info("Run configuration: %s", run_manifest)
     log_run_configuration(args=args, config=config, log_path=log_path, export_targets=export_targets, logger=logger)
 
-    analysis_aoi = build_analysis_aoi(args=args, config=config)
+    analysis_aoi = build_analysis_aoi(args=args, config=config, logger=logger)
     products = compute_workflow_products(args=args, config=config, analysis_aoi=analysis_aoi, logger=logger)
 
     run_manifest["heat_risk_thresholds"] = products["heat_risk_thresholds"]
@@ -631,12 +632,14 @@ def main() -> None:
         indices=products["indices"],
         lst_c=products["lst_c"],
         feature_stack=products["feature_stack"],
+        logger=logger,
     )
 
+    print_step("Task 8/9 - End data preparation process or export data", logger)
     # Use optional argument --export to control whether to start export tasks, and --export-targets to specify which outputs to export.
     if args.export:
         # Include date range in task names for traceability across runs.
-        print_step("Export - Start Earth Engine Tasks")
+        print_step("Export - Start Earth Engine Tasks", logger)
         date_tag = f"{args.start_date}_to_{args.end_date}".replace("-", "")
         repo_tag = Path(__file__).resolve().parents[1].name
         export_payload: Dict[str, Tuple[object, int, str]] = {
