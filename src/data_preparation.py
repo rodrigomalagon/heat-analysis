@@ -134,17 +134,6 @@ def run_exports(
     save_manifest(manifest_path, run_manifest)
 
 
-# Receives: Raw CLI token for a boolean-like argument value.
-# Produces: Parsed bool for argparse or raises ArgumentTypeError for invalid tokens.
-def parse_bool_arg(raw_value: str) -> bool:
-    value = str(raw_value).strip().lower()
-    if value in {"1", "true", "t", "yes", "y", "on"}:
-        return True
-    if value in {"0", "false", "f", "no", "n", "off"}:
-        return False
-    raise argparse.ArgumentTypeError(f"Invalid boolean value: {raw_value}")
-
-
 # Receives: Function inputs declared in the signature for parse_args.
 # Produces: Return value and side effects defined by parse_args.
 def parse_args(default_project_id: str) -> argparse.Namespace:
@@ -171,10 +160,8 @@ def parse_args(default_project_id: str) -> argparse.Namespace:
     parser.add_argument("--lst-max-c", type=float, default=60.0, help="Upper plausible bound for LST screening (C)")
     parser.add_argument(
         "--validate-statistics",
-        type=parse_bool_arg,
-        default=True,
-        metavar="BOOL",
-        help="Whether to run validation statistics (true/false)",
+        action="store_true",
+        help="Enable validation statistics",
     )
     parser.add_argument("--heat-risk-low-percentile", type=int, default=33, help="Lower percentile break for heat-risk classes")
     parser.add_argument("--heat-risk-high-percentile", type=int, default=66, help="Upper percentile break for heat-risk classes")
@@ -576,7 +563,7 @@ def run_validation_statistics(
         print_valid_pixel_fraction(lst_c, analysis_aoi, scale=30, label="LST_C")
         print_valid_pixel_fraction(feature_stack.select("NDVI"), analysis_aoi, scale=args.target_scale, label="FEATURE_STACK")
     else:
-        print("Validation statistics skipped (set --validate-statistics True to enable).")
+        print("Validation statistics skipped (use --validate-statistics to enable).")
 
 
 # Receives: Function inputs declared in the signature for main.
@@ -585,17 +572,17 @@ def main() -> None:
     # Load default EE project ID from local environment.
     env_project_id = load_default_project_id()
     args = parse_args(env_project_id)
+
+    export_targets = resolve_export_targets(args.export_targets)
+    if args.export_targets and not args.export:
+        # If specific targets are requested, export mode is implied.
+        args.export = True
     validate_runtime_args(args)
 
     repo_root = Path(__file__).resolve().parents[1]
     data_paths = ensure_data_structure(repo_root)
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     log_path, logger = configure_logging(repo_root / "logs", run_id)
-
-    export_targets = resolve_export_targets(args.export_targets)
-    if args.export_targets and not args.export:
-        # If specific targets are requested, export mode is implied.
-        args.export = True
 
     config = WorkflowConfig(
         start_date=args.start_date,

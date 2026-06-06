@@ -133,6 +133,7 @@ python .\src\data_preparation.py --export
 | `--target-scale` | int | `30` | Target pixel size (meters) for harmonized feature stack. |
 | `--lst-min-c` | float | `5.0` | Lower plausible LST bound for outlier screening (C). |
 | `--lst-max-c` | float | `60.0` | Upper plausible LST bound for outlier screening (C). |
+| `--validate-statistics` | flag | off | Run optional validation statistics when the flag is present. |
 | `--heat-risk-low-percentile` | int | `33` | Lower percentile break for heat-risk classes. |
 | `--heat-risk-high-percentile` | int | `66` | Upper percentile break for heat-risk classes. |
 | `--bbox MIN_LON MIN_LAT MAX_LON MAX_LAT` | float x4 | `-0.25 39.7 0.15 40.10` | AOI bounding box coordinates. |

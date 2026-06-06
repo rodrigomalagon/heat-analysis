@@ -363,13 +363,24 @@ def print_valid_pixel_fraction(image: ee.Image, aoi: ee.Geometry, scale: int, la
     # Report fraction of pixels with any non-zero mask support.
     # Use a binary mask to avoid under-reporting when masks become fractional after resampling.
     valid_mask = image.mask().reduce(ee.Reducer.min()).gt(0).rename("valid")
-    fraction_stats = valid_mask.reduceRegion(
-        reducer=ee.Reducer.mean(),
-        geometry=aoi,
-        scale=scale,
-        bestEffort=True,
-        maxPixels=1_000_000_000,
-    ).getInfo() or {}
+    try:
+        fraction_stats = valid_mask.reduceRegion(
+            reducer=ee.Reducer.mean(),
+            geometry=aoi,
+            scale=scale,
+            bestEffort=True,
+            maxPixels=1_000_000_000,
+        ).getInfo() or {}
+    except ee.ee_exception.EEException as exc:
+        # Optional validation should not fail production when EE response payload is oversized.
+        if "Object too large" in str(exc):
+            LOGGER.warning(
+                "%s valid pixel fraction skipped due to Earth Engine payload limit: %s",
+                label,
+                exc,
+            )
+            return
+        raise
     value = fraction_stats.get("valid")
     message = f"{label} valid pixel fraction: {value}"
     LOGGER.info(message)
