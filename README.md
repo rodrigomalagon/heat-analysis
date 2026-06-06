@@ -1,6 +1,6 @@
-# heat-analysis
+Heat analysis workflow
 
-Study of heat distribution and the heat island effect using satellite thermal and optical data.
+Data pipeline focused on the study of heat distribution and the heat island effect using satellite thermal and optical data.
 
 This repository implements a preprocessing pipeline that:
 - Retrieves Sentinel-2 and Landsat 8/9 imagery from Google Earth Engine.
@@ -9,7 +9,6 @@ This repository implements a preprocessing pipeline that:
 - Derives spectral indices (NDVI, NDBI, NDWI) and land surface temperature (LST).
 - Screens LST outliers and harmonizes all predictors to a common spatial grid.
 - Generates a multiband satellite feature stack with shared validity mask for downstream ML.
-- Exports distance-to-coast as a separate raster so it can be merged explicitly during ML preprocessing.
 
 See [SCIENTIFIC_WORKFLOW.md](SCIENTIFIC_WORKFLOW.md) for detailed methodology, scientific rationale, and data references.
 
