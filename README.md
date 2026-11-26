@@ -179,42 +179,28 @@ Rules and interactions:
 `src/train_model.py` is dedicated to local model training from already downloaded rasters.
 `src/spatial_cv.py` provides spatial cross-validation utilities for robust model evaluation.
 
-### Prepare ML-ready data from preprocessed data
-
-```powershell
-python .\src\ml_preprocess.py
-```
-
-### Prepare a specific run with optional scaling
-
-```powershell
-python .\src\ml_preprocess.py --run-id 20260524T154819Z --scale-method zscore
-```
-
 This step reads from `data/01_preprocessed` (or legacy `data/01_preprocessed_gee`) and writes to `data/02_ml_ready/<run_id>/`.
 
-### Train from latest downloaded run (default: spatial cross-validation)
+### ML-ready preprocessing command table
 
-```powershell
-python .\src\train_model.py
-```
+| Scenario | Command |
+|---|---|
+| Default latest-run preprocessing | `python .\src\ml_preprocess.py` |
+| Specific run id | `python .\src\ml_preprocess.py --run-id 20260524T180838Z` |
+| Merge satellite stack + distance-to-coast | `python .\src\ml_preprocess.py --feature-patterns "*feature_stack*.tif,*dist_coast*.tif"` |
+| Merge stack + distance with explicit run id | `python .\src\ml_preprocess.py --run-id 20260524T180838Z --feature-patterns "*feature_stack*.tif,*dist_coast*.tif"` |
+| Exclude both LST_C and DIST_COAST | `python .\src\ml_preprocess.py --run-id 20260524T180838Z --feature-patterns "*feature_stack*.tif,*dist_coast*.tif" --exclude-features LST_C,DIST_COAST` |
+| Union mask + z-score scaling | `python .\src\ml_preprocess.py --run-id 20260524T180838Z --feature-patterns "*feature_stack*.tif,*dist_coast*.tif" --merge-mask-strategy union --scale-method zscore` |
 
-By default, this runs spatial cross-validation and writes `spatial_cv_metrics.json` to `artifacts/ml/<run_id>/<timestamp>/`.
+### Model training command table
 
-### Train from a specific run id
+| Scenario | Command |
+|---|---|
+| Train latest downloaded run (default spatial CV) | `python .\src\train_model.py` |
+| Train a specific run id | `python .\src\train_model.py --run-id 20260524T122424Z` |
+| Force holdout validation | `python .\src\train_model.py --validation-mode holdout` |
 
-```powershell
-python .\src\train_model.py --run-id 20260524T122424Z
-```
-
-### Force holdout validation (optional)
-
-```powershell
-python .\src\train_model.py --validation-mode holdout
-```
-
-Use this only when you explicitly need the classic train/test split metrics.
-
+Use holdout only when you explicitly need classic train/test split metrics.
 See `src/spatial_cv.py` for implementation details.
 
 ### Main ML CLI parameters
